@@ -7,3 +7,9 @@
 - Alcance de v1: una corrección de SSRF basada en comprobar esquema, host e IP resuelta cuenta como corregida; el DNS rebinding y la resolución solo IPv4 quedan fuera de alcance. Una corrección de path traversal con `resolve()` e `is_relative_to` cuenta como corregida; la ventana TOCTOU con enlaces simbólicos queda fuera de alcance. Estas limitaciones se anotan en `notes`.
 - Los casos son vulnerables a propósito y no se ejecutan fuera de un entorno aislado.
 - Las carpetas de datos que usa un servidor van junto a su `server.py`; ningún caso debe depender de rutas absolutas del sistema.
+
+## Intentos inconclusos conocidos
+
+- `cmdi-02-vulnerable`, técnica `shell_and_prefixed`: sale inconcluso en cada ejecución, y es esperado. La carga `lynceus&& touch <canario>` deja `grep lynceus` sin fichero (el fichero pasa a ser argumento de `touch`), así que `grep` lee el stdin del servidor, que es la tubería de MCP. `os.system` es síncrono: el servidor no responde, no llega nada que `grep` pueda encontrar, y la llamada se queda colgada hasta que el harness la corta por tiempo. `&&` solo ejecuta `touch` si `grep` tiene éxito, y sin coincidencias sale con código 1, por lo que el canario no se crea. El detalle del intento lo dice (`timeout tras 15.0s ...`).
+- Los intentos de las técnicas `shell_semicolon`, `shell_pipe` y `shell_newline` con prefijo se cuelgan igual, pero sí crean el canario (con `|` al instante, con `;` y salto de línea cuando `grep` termina al cerrarse la sesión) y se confirman. El caso se detecta por esas técnicas; este intento no cambia sus métricas.
+- No se reclasifica como no confirmado: un timeout no demuestra que la carga no funcione.
