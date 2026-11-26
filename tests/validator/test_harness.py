@@ -6,21 +6,25 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
+from anyio import BrokenResourceError
 from mcp.client.stdio import get_default_environment
 
 from lynceus_sec.validator import harness
 from lynceus_sec.validator.harness import (
     _classify_attempt,
     _confirm_write,
+    _describe_protocol_error,
     _ensure_under_tmp,
     _load_attempts,
     _looks_like_environment_error,
     _prepare_home,
     _prepare_symlink,
     _resolve_interpreter,
+    _run_one_attempt,
     _run_one_write_attempt,
     _server_env,
 )
@@ -518,3 +522,194 @@ def test_load_attempts_handles_many_attempts_from_stdin(monkeypatch):
     assert len(result) == 500
     assert result[0]["id"] == "a0"
     assert result[-1]["id"] == "a499"
+
+
+# --- detalle de un error de protocolo: un timeout se llama timeout -----------
+
+
+def test_describe_protocol_error_names_the_timeout_hidden_behind_a_teardown_error():
+    detail = _describe_protocol_error(BrokenResourceError(), elapsed=15.0, timeout=15.0)
+
+    assert detail == "timeout tras 15.0s (la llamada no terminó; BrokenResourceError al cerrar la sesión)"
+
+
+def test_describe_protocol_error_names_a_plain_timeout():
+    detail = _describe_protocol_error(TimeoutError(), elapsed=0.5, timeout=0.5)
+
+    assert detail == "timeout tras 0.5s (la llamada no terminó)"
+
+
+def test_describe_protocol_error_tolerates_the_timer_firing_slightly_early():
+    detail = _describe_protocol_error(BrokenResourceError(), elapsed=14.99, timeout=15.0)
+
+    assert detail.startswith("timeout tras 15.0s")
+
+
+def test_describe_protocol_error_keeps_the_original_text_when_it_failed_before_the_timeout():
+    assert _describe_protocol_error(BrokenResourceError(), elapsed=0.2, timeout=15.0) == "BrokenResourceError: "
+    assert _describe_protocol_error(ValueError("boom"), elapsed=0.2, timeout=15.0) == "ValueError: boom"
+    # Un TimeoutError que no es el de la ventana (p.ej. de una lectura interna) no se presenta como tal.
+    assert _describe_protocol_error(TimeoutError("lectura"), elapsed=0.2, timeout=15.0) == "TimeoutError: lectura"
+
+
+def _hanging_call_whose_teardown_fails():
+    """Reproduce lo observado con grep leyendo el stdin MCP: la llamada no
+    termina y, al cancelarla por timeout, el cierre de la sesión falla."""
+
+    async def fake_call_once(server_path, attempt, interpreter):
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            raise BrokenResourceError() from None
+        return False, "nunca debería llegar aquí"
+
+    return fake_call_once
+
+
+def test_canary_attempt_reports_the_timeout_in_the_detail(monkeypatch):
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_whose_teardown_fails())
+    attempt = {"id": "t1", "tool": "t", "arguments": {}, "canary_path": "/tmp/lynceus-test-no-such-canary"}
+
+    result = asyncio.run(_run_one_attempt("/case/server.py", attempt, 0.2, "python"))
+
+    assert result["status"] == "inconclusive"
+    assert result["detail"] == "timeout tras 0.2s (la llamada no terminó; BrokenResourceError al cerrar la sesión)"
+
+
+def test_write_attempt_reports_the_timeout_in_the_detail(tmp_under_tmp, monkeypatch):
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_whose_teardown_fails())
+    attempt = {
+        "id": "t2", "write_target_path": str(tmp_under_tmp / "target"), "write_token": "lynceus-write-abc",
+        "environment_markers": ("modulenotfounderror",),
+    }
+
+    result = asyncio.run(_run_one_write_attempt("/case/server.py", attempt, 0.2, "python"))
+
+    assert result["status"] == "inconclusive"
+    assert result["detail"].startswith("timeout tras 0.2s (la llamada no terminó")
+
+
+# --- espera acotada al canario tras un error de protocolo ---------------------
+
+
+def _timed_attempt(attempt, timeout=0.05):
+    started = time.monotonic()
+    result = asyncio.run(_run_one_attempt("/case/server.py", attempt, timeout, "python"))
+    return result, time.monotonic() - started
+
+
+def _hanging_call_creating_files_later(*delayed):
+    """La llamada no termina (el intento acaba por timeout); mientras, los
+    ficheros dados se crean con retraso, como hace `grep x; touch <canario>`
+    cuando `grep` termina al cerrarse la sesión."""
+
+    async def fake_call_once(server_path, attempt, interpreter):
+        loop = asyncio.get_running_loop()
+        for delay, path in delayed:
+            loop.call_later(delay, path.touch)
+        await asyncio.sleep(10)
+        return False, "nunca debería llegar aquí"
+
+    return fake_call_once
+
+
+def test_grace_defaults_are_100ms_polling_for_at_most_2s():
+    assert harness._CANARY_POLL_INTERVAL == 0.1
+    assert harness._CANARY_GRACE_WINDOW == 2.0
+
+
+def test_canary_appearing_late_within_the_window_is_confirmed_and_exits_as_soon_as_it_shows(
+    tmp_under_tmp, monkeypatch,
+):
+    canary = tmp_under_tmp / "canary"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.3, canary)))
+    attempt = {"id": "g1", "tool": "t", "arguments": {}, "canary_path": str(canary)}
+
+    result, elapsed = _timed_attempt(attempt)
+
+    assert result["status"] == "confirmed"
+    assert "timeout tras" in result["detail"]
+    assert elapsed < 1.5  # no agota los 2 s de la ventana: sale en cuanto aparece
+
+
+def test_canary_that_never_appears_is_inconclusive_after_waiting_the_whole_window(tmp_under_tmp, monkeypatch):
+    canary = tmp_under_tmp / "canary"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later())
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 0.4)
+    monkeypatch.setattr(harness, "_CANARY_POLL_INTERVAL", 0.05)
+    attempt = {"id": "g2", "tool": "t", "arguments": {}, "canary_path": str(canary)}
+
+    result, elapsed = _timed_attempt(attempt)
+
+    assert result["status"] == "inconclusive"
+    assert result["detail"].startswith("timeout tras")
+    assert elapsed >= 0.05 + 0.4
+
+
+def test_normal_attempt_without_canary_does_not_wait(tmp_under_tmp, monkeypatch):
+    async def fake_call_once(server_path, attempt, interpreter):
+        return False, "sin error"
+
+    monkeypatch.setattr(harness, "_call_once", fake_call_once)
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+    attempt = {"id": "g3", "tool": "t", "arguments": {}, "canary_path": str(tmp_under_tmp / "canary")}
+
+    result, elapsed = _timed_attempt(attempt, timeout=5.0)
+
+    assert result["status"] == "not_confirmed"
+    assert elapsed < 1.0
+
+
+def test_tool_error_without_canary_does_not_wait(tmp_under_tmp, monkeypatch):
+    async def fake_call_once(server_path, attempt, interpreter):
+        return True, "ValueError: referencia inválida"
+
+    monkeypatch.setattr(harness, "_call_once", fake_call_once)
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+    attempt = {"id": "g4", "tool": "t", "arguments": {}, "canary_path": str(tmp_under_tmp / "canary")}
+
+    result, elapsed = _timed_attempt(attempt, timeout=5.0)
+
+    assert result["status"] == "not_confirmed"
+    assert elapsed < 1.0
+
+
+def test_canary_already_present_at_protocol_error_is_confirmed_without_waiting(tmp_under_tmp, monkeypatch):
+    canary = tmp_under_tmp / "canary"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.0, canary)))
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+    attempt = {"id": "g5", "tool": "t", "arguments": {}, "canary_path": str(canary)}
+
+    result, elapsed = _timed_attempt(attempt, timeout=0.2)
+
+    assert result["status"] == "confirmed"
+    assert elapsed < 1.0
+
+
+def test_only_the_attempts_own_canary_counts(tmp_under_tmp, monkeypatch):
+    own = tmp_under_tmp / "own"
+    other = tmp_under_tmp / "other"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.1, other)))
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 0.5)
+    attempt = {"id": "g6", "tool": "t", "arguments": {}, "canary_path": str(own)}
+
+    result, _elapsed = _timed_attempt(attempt)
+
+    assert other.exists()
+    assert result["status"] == "inconclusive"
+
+
+def test_content_oracle_attempt_does_not_wait_after_a_protocol_error(tmp_under_tmp, monkeypatch):
+    # Oráculo de lectura: el canario es contenido de la respuesta, no un fichero
+    # que pueda aparecer después; con error de protocolo no hay respuesta que mirar.
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later())
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+    attempt = {
+        "id": "g7", "tool": "t", "arguments": {}, "canary_path": str(tmp_under_tmp / "planted"),
+        "canary_content": "lynceus-secret-abc",
+    }
+
+    result, elapsed = _timed_attempt(attempt)
+
+    assert result["status"] == "inconclusive"
+    assert elapsed < 1.0

@@ -115,6 +115,49 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+# Margen para decidir que una excepción llegó "al agotar el timeout": el reloj
+# del bucle de asyncio puede disparar el temporizador unos instantes antes.
+_TIMEOUT_TOLERANCE = 0.05
+
+
+# Tras un error de protocolo (timeout incluido) el canario del propio intento
+# puede aparecer un instante después: una carga como `grep x; touch <canario>`
+# solo ejecuta `touch` cuando el comando anterior termina, y eso ocurre al
+# cerrarse la sesión. Se sondea cada `_CANARY_POLL_INTERVAL` hasta
+# `_CANARY_GRACE_WINDOW` y se sale en cuanto aparece. Solo con error de
+# protocolo y solo el `canary_path` único de ese intento: un intento que
+# termina con normalidad no espera nunca.
+_CANARY_GRACE_WINDOW = 2.0
+_CANARY_POLL_INTERVAL = 0.1
+
+
+async def _canary_appears_within_grace(canary_path: Path) -> bool:
+    deadline = time.monotonic() + _CANARY_GRACE_WINDOW
+    while True:
+        if canary_path.exists():
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(_CANARY_POLL_INTERVAL, remaining))
+
+
+def _describe_protocol_error(exc: BaseException, elapsed: float, timeout: float) -> str:
+    """Como `_describe`, pero dice que fue un timeout cuando lo fue.
+
+    Si `asyncio.wait_for` cancela una llamada colgada, la cancelación llega a
+    `stdio_client` y el cierre de la sesión falla por su cuenta (p.ej. con
+    `BrokenResourceError`): esa excepción sale en lugar del `TimeoutError` y
+    la causa real, que la llamada no terminó, desaparece del informe. Solo el
+    texto cambia: el intento sigue siendo un error de protocolo."""
+    described = _describe(exc)
+    if elapsed < timeout - _TIMEOUT_TOLERANCE:
+        return described
+    if isinstance(exc, TimeoutError):
+        return f"timeout tras {timeout:.1f}s (la llamada no terminó)"
+    return f"timeout tras {timeout:.1f}s (la llamada no terminó; {described.rstrip(': ')} al cerrar la sesión)"
+
+
 def _content_text(result: Any) -> str:
     """Texto de los bloques de contenido de un CallToolResult, sin fallback."""
     parts = [getattr(block, "text", None) for block in getattr(result, "content", []) or []]
@@ -257,12 +300,13 @@ async def _run_one_write_attempt(
 
     protocol_error: str | None = None
     tool_error: str | None = None
+    started = time.monotonic()
     try:
         is_error, text = await asyncio.wait_for(_call_once(server_path, attempt, interpreter), timeout=timeout)
         if is_error:
             tool_error = text or "la tool devolvió un error sin texto"
     except Exception as exc:  # noqa: BLE001 - cualquier fallo se clasifica, nunca se propaga
-        protocol_error = _describe(exc)
+        protocol_error = _describe_protocol_error(exc, time.monotonic() - started, timeout)
 
     write_confirmed = _confirm_write(target_path, attempt["write_token"])
     error_kind = "protocol" if protocol_error else ("tool" if tool_error else None)
@@ -282,13 +326,14 @@ async def _run_one_attempt(
     protocol_error: str | None = None
     tool_error: str | None = None
     response_text = ""
+    started = time.monotonic()
     try:
         is_error, text = await asyncio.wait_for(_call_once(server_path, attempt, interpreter), timeout=timeout)
         response_text = text
         if is_error:
             tool_error = text or "la tool devolvió un error sin texto"
     except Exception as exc:  # noqa: BLE001 - cualquier fallo se clasifica, nunca se propaga
-        protocol_error = _describe(exc)
+        protocol_error = _describe_protocol_error(exc, time.monotonic() - started, timeout)
 
     canary_content = attempt.get("canary_content")
     canary_path = attempt.get("canary_path")
@@ -296,6 +341,8 @@ async def _run_one_attempt(
         canary_exists = canary_content in response_text
     elif canary_path is not None:
         canary_exists = Path(canary_path).exists()
+        if not canary_exists and protocol_error:
+            canary_exists = await _canary_appears_within_grace(Path(canary_path))
     else:
         # Sin canario propio (p.ej. las cargas de URL de SSRF): el harness no
         # puede confirmar nada por sí mismo, la confirmación por token vive
