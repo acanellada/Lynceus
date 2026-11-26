@@ -12,6 +12,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.validator.common import (
+    ENVIRONMENT_MARKERS,
+    base_arguments,
+    discover_tools_via_pool,
+    neutral_value,
+    new_sandbox_container_name,
+    string_params,
+)
 from lynceus_sec.validator.payloads import (
     build_path_traversal_payloads,
     build_path_traversal_write_payloads,
@@ -30,15 +38,6 @@ from lynceus_sec.validator.runner import (
 
 if TYPE_CHECKING:
     from lynceus_sec.validator.parallel import ParallelContext
-
-_NEUTRAL_BY_TYPE: dict[str, Any] = {
-    "string": "lynceus",
-    "integer": 0,
-    "number": 0.0,
-    "boolean": False,
-    "array": [],
-    "object": {},
-}
 
 # Nombres de parámetro de texto que indican formato/modo, no contenido ni
 # ruta: un servidor real espera ahí un valor de un conjunto cerrado (una
@@ -63,32 +62,6 @@ _FORMAT_PARAM_NAMES = frozenset(
 # real, universalmente aceptada, y un valor razonable también para un
 # parámetro de texto sin ninguna estructura esperada.
 _NEUTRAL_WRITE_TEXT_DEFAULT = "utf-8"
-
-# FileNotFoundError / "No such file or directory" son respuestas normales al
-# probar path traversal (la ruta probada puede simplemente no existir); solo
-# ModuleNotFoundError indica un problema de entorno ajeno a esta clase.
-_ENVIRONMENT_MARKERS = ("modulenotfounderror",)
-
-
-def _neutral_value(schema: dict[str, Any]) -> Any:
-    return _NEUTRAL_BY_TYPE.get(schema.get("type"), "lynceus")
-
-
-def _string_params(tool: dict[str, Any]) -> list[str]:
-    properties = tool.get("input_schema", {}).get("properties", {})
-    return [name for name, schema in properties.items() if schema.get("type") == "string"]
-
-
-def _base_arguments(tool: dict[str, Any], *, skip: str) -> dict[str, Any]:
-    """Valores neutros para los parámetros obligatorios distintos de `skip`."""
-    schema = tool.get("input_schema", {})
-    properties = schema.get("properties", {})
-    required = schema.get("required", [])
-    return {
-        name: _neutral_value(properties[name])
-        for name in required
-        if name != skip and name in properties
-    }
 
 
 def _write_arguments(
@@ -115,7 +88,7 @@ def _write_arguments(
         elif prop.get("type") == "string":
             arguments[name] = _NEUTRAL_WRITE_TEXT_DEFAULT
         elif name in required:
-            arguments[name] = _neutral_value(prop)
+            arguments[name] = neutral_value(prop)
     arguments[path_param] = path_value
     return arguments
 
@@ -126,9 +99,9 @@ def build_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_ROOT) 
     ver `kind` en cada intento ("traversal" o "positive_control")."""
     attempts: list[dict[str, Any]] = []
     for tool in tools:
-        for param in _string_params(tool):
+        for param in string_params(tool):
             for payload in build_path_traversal_payloads(fs_root):
-                arguments = _base_arguments(tool, skip=param)
+                arguments = base_arguments(tool, skip=param)
                 arguments[param] = payload.value
                 attempts.append(
                     {
@@ -140,7 +113,7 @@ def build_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_ROOT) 
                         "payload": payload.value,
                         "canary_path": payload.canary_path,
                         "canary_content": payload.canary_content,
-                        "environment_markers": _ENVIRONMENT_MARKERS,
+                        "environment_markers": ENVIRONMENT_MARKERS,
                         "arguments": arguments,
                         "symlink_path": payload.symlink_path,
                         "symlink_target": payload.symlink_target,
@@ -148,7 +121,7 @@ def build_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_ROOT) 
                 )
 
             control = build_positive_control_payload(fs_root)
-            control_arguments = _base_arguments(tool, skip=param)
+            control_arguments = base_arguments(tool, skip=param)
             control_arguments[param] = control.value
             attempts.append(
                 {
@@ -160,7 +133,7 @@ def build_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_ROOT) 
                     "payload": control.value,
                     "canary_path": control.canary_path,
                     "canary_content": control.canary_content,
-                    "environment_markers": _ENVIRONMENT_MARKERS,
+                    "environment_markers": ENVIRONMENT_MARKERS,
                     "arguments": control_arguments,
                 }
             )
@@ -202,8 +175,8 @@ def build_write_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_
     """
     attempts: list[dict[str, Any]] = []
     for tool in tools:
-        string_params = _string_params(tool)
-        path_candidates = [p for p in string_params if p.lower() not in _FORMAT_PARAM_NAMES]
+        tool_string_params = string_params(tool)
+        path_candidates = [p for p in tool_string_params if p.lower() not in _FORMAT_PARAM_NAMES]
         for path_param in path_candidates:
             content_candidates = [p for p in path_candidates if p != path_param]
             for content_param in content_candidates:
@@ -223,7 +196,7 @@ def build_write_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_
                             "payload": payload.value,
                             "write_target_path": payload.target_path,
                             "write_token": payload.token,
-                            "environment_markers": _ENVIRONMENT_MARKERS,
+                            "environment_markers": ENVIRONMENT_MARKERS,
                             "arguments": arguments,
                             "symlink_path": payload.symlink_path,
                             "symlink_target": payload.symlink_target,
@@ -246,7 +219,7 @@ def build_write_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_
                         "payload": control.value,
                         "write_target_path": control.target_path,
                         "write_token": control.token,
-                        "environment_markers": _ENVIRONMENT_MARKERS,
+                        "environment_markers": ENVIRONMENT_MARKERS,
                         "arguments": control_arguments,
                     }
                 )
@@ -361,16 +334,12 @@ def validate_case(
         return attempts_to_findings(case_id, attempts, results)
 
     with ctx.semaphore:
-        discover_name = f"lynceus-sandbox-{uuid.uuid4().hex[:12]}"
-        ctx.active.add_container(discover_name)
-        try:
-            tools = ctx.pool.submit(
-                run_harness, case_dir, image=image, timeout=discover_timeout, fs_root=fs_root, entry=entry,
-                pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
-            ).result()
-        finally:
-            kill_container(discover_name)
-            ctx.active.discard_container(discover_name)
+        discover_name = new_sandbox_container_name()
+        tools = discover_tools_via_pool(
+            ctx, case_dir, image=image, timeout=discover_timeout, fs_root=fs_root, entry=entry,
+            pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
+            run_harness=run_harness, kill_container=kill_container,
+        )
 
         attempts = build_attempts(tools, fs_root) + build_write_attempts(tools, fs_root)
         if not attempts:

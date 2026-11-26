@@ -17,6 +17,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.validator.common import (
+    base_arguments,
+    discover_tools_via_pool,
+    new_sandbox_container_name,
+    string_params,
+)
 from lynceus_sec.validator.payloads import build_payloads, build_probe_payload
 from lynceus_sec.validator.runner import (
     DEFAULT_ENTRY,
@@ -51,46 +57,15 @@ def _is_blockable_technique(technique: str) -> bool:
     return base in _BLOCKABLE_BASE_TECHNIQUES
 
 
-_NEUTRAL_BY_TYPE: dict[str, Any] = {
-    "string": "lynceus",
-    "integer": 0,
-    "number": 0.0,
-    "boolean": False,
-    "array": [],
-    "object": {},
-}
-
-
-def _neutral_value(schema: dict[str, Any]) -> Any:
-    return _NEUTRAL_BY_TYPE.get(schema.get("type"), "lynceus")
-
-
-def _string_params(tool: dict[str, Any]) -> list[str]:
-    properties = tool.get("input_schema", {}).get("properties", {})
-    return [name for name, schema in properties.items() if schema.get("type") == "string"]
-
-
-def _base_arguments(tool: dict[str, Any], *, skip: str) -> dict[str, Any]:
-    """Valores neutros para los parámetros obligatorios distintos de `skip`."""
-    schema = tool.get("input_schema", {})
-    properties = schema.get("properties", {})
-    required = schema.get("required", [])
-    return {
-        name: _neutral_value(properties[name])
-        for name in required
-        if name != skip and name in properties
-    }
-
-
 def build_attempts(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Un intento por cada (parámetro de tipo string, carga) de cada tool, más
     una sonda de capacidad por (tool, parámetro): ver `kind` en cada intento
     ("injection" o "probe")."""
     attempts: list[dict[str, Any]] = []
     for tool in tools:
-        for param in _string_params(tool):
+        for param in string_params(tool):
             probe = build_probe_payload()
-            probe_arguments = _base_arguments(tool, skip=param)
+            probe_arguments = base_arguments(tool, skip=param)
             probe_arguments[param] = probe.value
             attempts.append(
                 {
@@ -105,7 +80,7 @@ def build_attempts(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
             )
             for payload in build_payloads():
-                arguments = _base_arguments(tool, skip=param)
+                arguments = base_arguments(tool, skip=param)
                 arguments[param] = payload.value
                 attempts.append(
                     {
@@ -264,16 +239,12 @@ def validate_case(
         return attempts_to_findings(case_id, attempts, results)
 
     with ctx.semaphore:
-        discover_name = f"lynceus-sandbox-{uuid.uuid4().hex[:12]}"
-        ctx.active.add_container(discover_name)
-        try:
-            tools = ctx.pool.submit(
-                run_harness, case_dir, image=image, timeout=discover_timeout, entry=entry,
-                pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
-            ).result()
-        finally:
-            kill_container(discover_name)
-            ctx.active.discard_container(discover_name)
+        discover_name = new_sandbox_container_name()
+        tools = discover_tools_via_pool(
+            ctx, case_dir, image=image, timeout=discover_timeout, entry=entry,
+            pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
+            run_harness=run_harness, kill_container=kill_container,
+        )
 
         attempts = build_attempts(tools)
         if not attempts:

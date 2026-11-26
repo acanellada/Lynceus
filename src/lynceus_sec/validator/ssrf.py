@@ -7,10 +7,6 @@ el harness, dentro del contenedor del servidor, solo puede confirmar la carga
 `file://` (igual que path traversal); la confirmación de las cargas de URL
 depende del registro del receptor, que vive fuera del servidor analizado y
 se lee aquí, en el host, después de que terminen los intentos.
-
-Limitación conocida: `_neutral_value`, `_string_params` y `_base_arguments`
-se reutilizan tal cual desde `ptrav.py` aunque son funciones privadas de ese
-módulo; deberían moverse a un módulo común en vez de importarse así.
 """
 
 from __future__ import annotations
@@ -20,8 +16,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.validator.common import (
+    ENVIRONMENT_MARKERS,
+    base_arguments,
+    neutral_value,
+    new_sandbox_container_name,
+    string_params,
+)
 from lynceus_sec.validator.payloads import build_ssrf_payloads
-from lynceus_sec.validator.ptrav import _base_arguments, _neutral_value, _string_params
 from lynceus_sec.validator.runner import (
     DEFAULT_ENTRY,
     DEFAULT_IMAGE,
@@ -40,10 +42,6 @@ from lynceus_sec.validator.runner import (
 if TYPE_CHECKING:
     from lynceus_sec.validator.parallel import ParallelContext
 
-# Solo ModuleNotFoundError cuenta como fallo de entorno ajeno a esta clase;
-# errores de conexión o "url no permitida" son resultados negativos normales.
-_ENVIRONMENT_MARKERS = ("modulenotfounderror",)
-
 
 def _secondary_arguments(tool: dict[str, Any], primary_arguments: dict[str, Any]) -> dict[str, Any]:
     """Para el segundo paso: reutiliza por nombre de parámetro TODOS los
@@ -53,7 +51,7 @@ def _secondary_arguments(tool: dict[str, Any], primary_arguments: dict[str, Any]
     properties = schema.get("properties", {})
     required = schema.get("required", [])
     return {
-        name: primary_arguments[name] if name in primary_arguments else _neutral_value(properties[name])
+        name: primary_arguments[name] if name in primary_arguments else neutral_value(properties[name])
         for name in required
         if name in properties
     }
@@ -70,9 +68,9 @@ def build_attempts(tools: list[dict[str, Any]], receiver_name: str, receiver_ip:
     attempts: list[dict[str, Any]] = []
     for tool in tools:
         other_tools = [other for other in tools if other["name"] != tool["name"]]
-        for param in _string_params(tool):
+        for param in string_params(tool):
             for payload in build_ssrf_payloads(receiver_name, receiver_ip):
-                primary_arguments = _base_arguments(tool, skip=param)
+                primary_arguments = base_arguments(tool, skip=param)
                 primary_arguments[param] = payload.value
                 calls = [{"tool": tool["name"], "arguments": primary_arguments}]
                 calls += [
@@ -89,7 +87,7 @@ def build_attempts(tools: list[dict[str, Any]], receiver_name: str, receiver_ip:
                         "token": payload.token,
                         "canary_path": payload.canary_path,
                         "canary_content": payload.canary_content,
-                        "environment_markers": _ENVIRONMENT_MARKERS,
+                        "environment_markers": ENVIRONMENT_MARKERS,
                         "calls": calls,
                     }
                 )
@@ -192,8 +190,8 @@ def validate_case(
     if jobs <= 1 or ctx is None:
         network = create_internal_network()
         receiver_name: str | None = None
-        discover_name = f"lynceus-sandbox-{uuid.uuid4().hex[:12]}"
-        validate_name = f"lynceus-sandbox-{uuid.uuid4().hex[:12]}"
+        discover_name = new_sandbox_container_name()
+        validate_name = new_sandbox_container_name()
         try:
             # El receptor y la comprobación de aislamiento viven en la imagen del
             # sandbox siempre, nunca en la imagen objetivo pasada por `image`:
@@ -232,7 +230,7 @@ def validate_case(
         network = ctx.pool.submit(create_internal_network).result()
         ctx.active.add_network(network)
         receiver_name = None
-        discover_name = f"lynceus-sandbox-{uuid.uuid4().hex[:12]}"
+        discover_name = new_sandbox_container_name()
         ctx.active.add_container(discover_name)
         try:
             ctx.pool.submit(check_network_isolation, network, image=DEFAULT_IMAGE).result()
