@@ -711,6 +711,7 @@ def bench(
     rows = []
     inconclusive_by_class: dict[str, int] = {}
     inconclusive_by_case: dict[str, int] = {}
+    fn_with_inconclusive: dict[str, int] = {}
 
     if jobs <= 1:
         for class_name in normalized_classes:
@@ -721,7 +722,9 @@ def bench(
             )
             combined_findings.extend(result.all_findings)
             combined_labels.update(result.labels)
-            rows.append((CLASS_LABELS.get(class_name, class_name), result.metrics.by_class[result.vuln_class]))
+            class_label = CLASS_LABELS.get(class_name, class_name)
+            rows.append((class_label, result.metrics.by_class[result.vuln_class]))
+            fn_with_inconclusive[class_label] = result.missed_due_to_inconclusive
             if result.inconclusive_by_case:
                 inconclusive_by_class[class_name] = sum(len(v) for v in result.inconclusive_by_case.values())
                 for case_id, items in result.inconclusive_by_case.items():
@@ -755,7 +758,9 @@ def bench(
             result = results_by_class[class_name]
             combined_findings.extend(result.all_findings)
             combined_labels.update(result.labels)
-            rows.append((CLASS_LABELS.get(class_name, class_name), result.metrics.by_class[result.vuln_class]))
+            class_label = CLASS_LABELS.get(class_name, class_name)
+            rows.append((class_label, result.metrics.by_class[result.vuln_class]))
+            fn_with_inconclusive[class_label] = result.missed_due_to_inconclusive
             if result.inconclusive_by_case:
                 inconclusive_by_class[class_name] = sum(len(v) for v in result.inconclusive_by_case.values())
                 for case_id, items in result.inconclusive_by_case.items():
@@ -763,7 +768,8 @@ def bench(
 
     global_metrics = compute_metrics(combined_findings, combined_labels)
     rows.append(("Global", global_metrics))
-    render_metrics_table(console, rows, plain=plain_mode)
+    fn_with_inconclusive["Global"] = sum(fn_with_inconclusive.values())
+    render_metrics_table(console, rows, plain=plain_mode, fn_with_inconclusive=fn_with_inconclusive)
     render_inconclusive_counts(
         console, by_class=inconclusive_by_class, by_case=inconclusive_by_case, plain=plain_mode,
     )

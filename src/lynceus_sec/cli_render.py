@@ -506,17 +506,33 @@ def render_summary(console: Console, summary: ScanSummary, *, plain: bool) -> No
     console.print(Panel(text, border_style=style, padding=(0, 2)))
 
 
+def _fn_text(label: str, metrics: ClassMetrics, fn_with_inconclusive: dict[str, int] | None) -> str:
+    """Los FN, con cuántos de ellos tuvieron algún intento inconcluso (solo si
+    hay alguno). Es lo único que el dato permite afirmar: no cuántos intentos
+    fueron inconclusos frente a no confirmados, así que no se dice que el FN
+    sea "por entorno", solo que no se puede descartar que lo sea."""
+    count = (fn_with_inconclusive or {}).get(label, 0)
+    if count > 0:
+        return f"{metrics.fn} ({count} con intentos inconclusos)"
+    return str(metrics.fn)
+
+
 def render_metrics_table(
     console: Console,
     rows: list[tuple[str, ClassMetrics]],
     *,
     plain: bool,
+    fn_with_inconclusive: dict[str, int] | None = None,
 ) -> None:
-    """`rows` ya incluye la fila "Global" (calculada por el llamador con `core.metrics`)."""
+    """`rows` ya incluye la fila "Global" (calculada por el llamador con `core.metrics`).
+
+    `fn_with_inconclusive`, por etiqueta de fila, es cuántos de sus FN tuvieron
+    intentos inconclusos (ver `BenchResult.missed_due_to_inconclusive`): solo
+    cambia cómo se muestra la columna FN, nunca los valores de las métricas."""
     if plain:
         for label, metrics in rows:
             console.print(
-                f"{label}: tp={metrics.tp} fp={metrics.fp} fn={metrics.fn} "
+                f"{label}: tp={metrics.tp} fp={metrics.fp} fn={_fn_text(label, metrics, fn_with_inconclusive)} "
                 f"precision={metrics.precision} recall={metrics.recall}"
             )
         return
@@ -537,7 +553,7 @@ def render_metrics_table(
             Text(label, style=style),
             Text(str(metrics.tp), style=style),
             Text(str(metrics.fp), style=style),
-            Text(str(metrics.fn), style=style),
+            Text(_fn_text(label, metrics, fn_with_inconclusive), style=style),
             Text(precision, style=style),
             Text(recall, style=style),
         )
