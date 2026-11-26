@@ -16,6 +16,15 @@ from pathlib import Path
 
 from lynceus_sec.cli_env import EnvironmentInfo
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.core.msss import (
+    MSSS_REPOSITORY_URL,
+    MSSS_VERSION,
+    Control,
+    capability_controls,
+    format_controls,
+    rule_controls,
+    serialize_controls,
+)
 from lynceus_sec.report import CAPABILITY_EXPLANATION, CLASS_LABELS, group_findings
 from lynceus_sec.validator.runner import DEFAULT_ENTRY
 
@@ -109,14 +118,29 @@ def _cwe_url(cwe_id: str) -> str:
     return f"https://cwe.mitre.org/data/definitions/{number}.html"
 
 
+def _msss_help_text(controls: tuple[Control, ...]) -> str:
+    return f"Controles MSSS {MSSS_VERSION} que puede incumplir: {format_controls(controls)}: {MSSS_REPOSITORY_URL}"
+
+
+def _msss_help_markdown(controls: tuple[Control, ...]) -> str:
+    links = ", ".join(f"[{control.id}]({MSSS_REPOSITORY_URL}) ({control.level})" for control in controls)
+    return f"**Controles MSSS {MSSS_VERSION} que puede incumplir:** {links}"
+
+
+def _msss_tags(controls: tuple[Control, ...]) -> list[str]:
+    return [control.sarif_tag for control in controls]
+
+
 def _vulnerability_help(vuln_class: VulnClass) -> dict:
     cwe_id = _CWE_BY_CLASS[vuln_class]
     cwe_url = _cwe_url(cwe_id)
+    controls = rule_controls(vuln_class)
     text = (
         f"Qué es: {_WHAT_BY_CLASS[vuln_class]}\n\n"
         f"Cómo se confirmó: {_HOW_CONFIRMED_BY_CLASS[vuln_class]}\n\n"
         f"Cómo corregirla: {_HOW_TO_FIX_BY_CLASS[vuln_class]}\n\n"
-        f"{cwe_id}: {cwe_url}"
+        f"{cwe_id}: {cwe_url}\n\n"
+        f"{_msss_help_text(controls)}"
     )
     markdown = (
         f"**Qué es:** {_WHAT_BY_CLASS[vuln_class]}\n\n"
@@ -124,23 +148,27 @@ def _vulnerability_help(vuln_class: VulnClass) -> dict:
         "Ver `confirmations` en las propiedades de este resultado para la "
         "técnica, la carga y la evidencia exactas.\n\n"
         f"**Cómo corregirla:** {_HOW_TO_FIX_BY_CLASS[vuln_class]}\n\n"
-        f"**[{cwe_id}]({cwe_url})**"
+        f"**[{cwe_id}]({cwe_url})**\n\n"
+        f"{_msss_help_markdown(controls)}"
     )
     return {"text": text, "markdown": markdown}
 
 
 def _capability_help() -> dict:
+    controls = capability_controls(True)
     text = (
         f"{CAPABILITY_EXPLANATION}\n\n"
         "No hace falta corregir nada: si esta capacidad no es intencionada, "
         "quítala o restríngela; si lo es, trata su entrada como no confiable "
-        "en el resto del servidor."
+        "en el resto del servidor.\n\n"
+        f"{_msss_help_text(controls)}"
     )
     markdown = (
         f"{CAPABILITY_EXPLANATION}\n\n"
         "No hace falta corregir nada: si esta capacidad no es intencionada, "
         "quítala o restríngela; si lo es, trata su entrada como no confiable "
-        "en el resto del servidor."
+        "en el resto del servidor.\n\n"
+        f"{_msss_help_markdown(controls)}"
     )
     return {"text": text, "markdown": markdown}
 
@@ -153,7 +181,11 @@ def _vulnerability_rules() -> list[dict]:
             "shortDescription": {"text": _SHORT_DESCRIPTION_BY_CLASS[vuln_class]},
             "help": _vulnerability_help(vuln_class),
             "defaultConfiguration": {"level": "error"},
-            "properties": {"cwe": _CWE_BY_CLASS[vuln_class]},
+            "properties": {
+                "cwe": _CWE_BY_CLASS[vuln_class],
+                "tags": _msss_tags(rule_controls(vuln_class)),
+                "msss_version": MSSS_VERSION,
+            },
         }
         for vuln_class in (VulnClass.COMMAND_INJECTION, VulnClass.PATH_TRAVERSAL, VulnClass.SSRF)
     ]
@@ -166,7 +198,7 @@ def _capability_rule() -> dict:
         "shortDescription": {"text": CAPABILITY_EXPLANATION},
         "help": _capability_help(),
         "defaultConfiguration": {"level": "note"},
-        "properties": {},
+        "properties": {"tags": _msss_tags(capability_controls(True)), "msss_version": MSSS_VERSION},
     }
 
 
@@ -232,12 +264,16 @@ def _vulnerability_result(group, target: str, entry: str, sarif_root: str | None
             "tool": tool,
             "parameter": parameter,
             "techniques": group.techniques,
+            "tags": _msss_tags(group.controls),
+            "msss_version": MSSS_VERSION,
+            "controls": serialize_controls(group.controls),
             "confirmations": [
                 {
                     "technique": finding.technique,
                     "payload": finding.payload,
                     "evidence": finding.evidence,
                     "reproduction": _serialize_reproduction(finding.reproduction),
+                    "controls": serialize_controls(group.finding_controls(finding)),
                 }
                 for finding in group.findings
             ],
@@ -266,6 +302,7 @@ def _capability_result(class_name: str, item: dict, target: str, entry: str, sar
     location["locations"][0]["logicalLocations"] = _logical_locations(tool, parameter)
 
     probe = item.get("probe")
+    controls = capability_controls(item.get("bypassable_filter", False))
     return {
         "ruleId": CAPABILITY_RULE_ID,
         "level": "note",
@@ -275,6 +312,9 @@ def _capability_result(class_name: str, item: dict, target: str, entry: str, sar
         "properties": {
             "tool": tool,
             "parameter": parameter,
+            "tags": _msss_tags(controls),
+            "msss_version": MSSS_VERSION,
+            "controls": serialize_controls(controls),
             "probe": _serialize_capability_confirmation(probe) if probe else None,
             "confirmations": [
                 _serialize_capability_confirmation(confirmation)

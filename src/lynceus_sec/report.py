@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.core.msss import Control, controls_by_technique, group_controls
 
 CLASS_LABELS: dict[str, str] = {
     "command_injection": "Inyección de comandos",
@@ -82,6 +83,17 @@ class FindingGroup:
             if finding.technique and finding.technique not in seen:
                 seen.append(finding.technique)
         return seen
+
+    @property
+    def controls_by_technique(self) -> dict[str, tuple[Control, ...]]:
+        return controls_by_technique(self.vuln_class, [finding.technique or "" for finding in self.findings])
+
+    @property
+    def controls(self) -> tuple[Control, ...]:
+        return group_controls(self.vuln_class, [finding.technique or "" for finding in self.findings])
+
+    def finding_controls(self, finding: Finding) -> tuple[Control, ...]:
+        return self.controls_by_technique[finding.technique or ""]
 
 
 def group_findings(findings: list[Finding]) -> list[FindingGroup]:

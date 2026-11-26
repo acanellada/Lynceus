@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 
 from lynceus_sec.cli_env import EnvironmentInfo
 from lynceus_sec.core.model import Finding, VulnClass
+from lynceus_sec.core.msss import MSSS_VERSION, capability_controls, format_controls
 from lynceus_sec.report import (
     BYPASSABLE_FILTER_EXPLANATION,
     CAPABILITY_EXPLANATION,
@@ -135,8 +136,15 @@ def _confirmations_list(group: FindingGroup) -> str:
         technique = html.escape(finding.technique or finding.rule_id)
         call = html.escape(format_reproduction(finding.reproduction))
         evidence = html.escape(finding.evidence or "")
-        items.append(f"<li><strong>{technique}</strong> &rarr; <span class=\"mono\">{call}</span><br>{evidence}</li>")
-    list_html = f'<ul class="confirmations">{"".join(items)}</ul>'
+        controls = html.escape(format_controls(group.finding_controls(finding)))
+        items.append(
+            f"<li><strong>{technique}</strong> &rarr; <span class=\"mono\">{call}</span><br>{evidence}"
+            f"<br><span class=\"muted\">MSSS: {controls}</span></li>"
+        )
+    list_html = (
+        f'<p class="muted">MSSS {html.escape(MSSS_VERSION)}: {html.escape(format_controls(group.controls))}</p>'
+        f'<ul class="confirmations">{"".join(items)}</ul>'
+    )
     if group.vuln_class == VulnClass.SSRF:
         list_html += f'<p class="muted">{html.escape(SSRF_RECEIVER_NOTE)}</p>'
     return list_html
@@ -212,7 +220,11 @@ def _capability_confirmations_list(item: dict) -> str:
         call = html.escape(format_reproduction(confirmation.get("reproduction")))
         evidence = html.escape(confirmation.get("evidence") or "")
         rows.append(f"<li><strong>{technique}</strong> &rarr; <span class=\"mono\">{call}</span><br>{evidence}</li>")
-    list_html = f'<ul class="confirmations">{"".join(rows)}</ul>'
+    controls = html.escape(format_controls(capability_controls(item.get("bypassable_filter", False))))
+    list_html = (
+        f'<p class="muted">MSSS {html.escape(MSSS_VERSION)}: {controls}</p>'
+        f'<ul class="confirmations">{"".join(rows)}</ul>'
+    )
 
     if item.get("bypassable_filter"):
         eluding = html.escape(", ".join(c.get("technique") or "" for c in item.get("confirmations", [])))

@@ -33,6 +33,7 @@ from rich.text import Text
 
 from lynceus_sec.core.metrics import ClassMetrics
 from lynceus_sec.core.model import Finding, VulnClass
+from lynceus_sec.core.msss import MSSS_VERSION, capability_controls, format_controls
 from lynceus_sec.report import (
     BYPASSABLE_FILTER_EXPLANATION,
     CAPABILITY_EXPLANATION,
@@ -232,9 +233,11 @@ def _finding_detail_panel(index: int, group: FindingGroup) -> Panel:
     header.append(f" · {class_label}", style=GOLD)
 
     body = Text()
+    body.append(f"MSSS {MSSS_VERSION}: {format_controls(group.controls)}\n\n", style=f"bold {GOLD}")
     for finding in group.findings:
         technique = finding.technique or finding.rule_id
         body.append(f"• {sanitize_untrusted(technique)}\n", style=f"bold {GOLD}")
+        body.append(f"    MSSS: {format_controls(group.finding_controls(finding))}\n")
         for line in format_calls(finding.reproduction):
             body.append(f"    {sanitize_untrusted(line)}\n")
         body.append(f"    {sanitize_untrusted(finding.evidence)}\n")
@@ -253,7 +256,7 @@ def _render_findings_plain(console: Console, groups: list[FindingGroup]) -> None
         console.print(
             f"  {index}. gravedad={severity_label} tool={sanitize_untrusted(group.tool)} "
             f"parametro={sanitize_untrusted(group.parameter)} clase={class_label} "
-            f"tecnicas={len(group.findings)}"
+            f"tecnicas={len(group.findings)} msss={format_controls(group.controls)}"
         )
 
     console.print()
@@ -268,6 +271,7 @@ def _render_findings_plain(console: Console, groups: list[FindingGroup]) -> None
         for finding in group.findings:
             technique = finding.technique or finding.rule_id
             console.print(f"      tecnica={sanitize_untrusted(technique)}")
+            console.print(f"        msss={format_controls(group.finding_controls(finding))}")
             for line in format_calls(finding.reproduction):
                 console.print(f"        {sanitize_untrusted(line)}")
             console.print(f"        evidencia={sanitize_untrusted(finding.evidence)}")
@@ -382,6 +386,8 @@ def _capability_detail_panel(index: int, class_name: str, item: dict) -> Panel:
     header.append(f" · {class_label}", style=GOLD)
 
     body = Text()
+    controls = capability_controls(item.get("bypassable_filter", False))
+    body.append(f"MSSS {MSSS_VERSION}: {format_controls(controls)}\n\n", style=f"bold {GOLD}")
     probe = item.get("probe")
     if probe:
         body.append("• sonda: ", style=f"bold {GOLD}")
@@ -424,7 +430,8 @@ def render_capabilities(console: Console, capabilities_by_class: dict[str, list[
             for item in items:
                 console.print(
                     f"  - clase={class_label} tool={sanitize_untrusted(item.get('tool'))} "
-                    f"parametro={sanitize_untrusted(item.get('parameter'))}"
+                    f"parametro={sanitize_untrusted(item.get('parameter'))} "
+                    f"msss={format_controls(capability_controls(item.get('bypassable_filter', False)))}"
                 )
                 probe = item.get("probe")
                 if probe:

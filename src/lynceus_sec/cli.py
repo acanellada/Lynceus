@@ -48,6 +48,7 @@ from lynceus_sec.cli_render import (
 from lynceus_sec.cli_sarif import build_sarif_report
 from lynceus_sec.core.metrics import compute_metrics
 from lynceus_sec.core.model import Finding, Label
+from lynceus_sec.core.msss import MSSS_VERSION, capability_controls, serialize_controls
 from lynceus_sec.report import CAPABILITY_EXPLANATION, CLASS_LABELS, group_findings
 from lynceus_sec.validator import build as build_mod
 from lynceus_sec.validator import clean as clean_mod
@@ -312,6 +313,7 @@ def _serialize_capabilities(capabilities_by_class: dict[str, list[dict]]) -> dic
                 ],
                 "bypassable_filter": item.get("bypassable_filter", False),
                 "blocked_techniques": item.get("blocked_techniques", []),
+                "controls": serialize_controls(capability_controls(item.get("bypassable_filter", False))),
             }
             for item in items
         ]
@@ -334,6 +336,7 @@ def _build_json_payload(
     groups = group_findings(findings)
     return {
         "schema_version": 2,
+        "msss_version": MSSS_VERSION,
         "target": target,
         "classes": classes,
         "fs_root": fs_root,
@@ -351,6 +354,7 @@ def _build_json_payload(
                 "vuln_class": g.vuln_class.value,
                 "severity": g.severity,
                 "techniques": g.techniques,
+                "controls": serialize_controls(g.controls),
                 "confirmations": [
                     {
                         "technique": f.technique,
@@ -358,6 +362,7 @@ def _build_json_payload(
                         "payload": f.payload,
                         "evidence": f.evidence,
                         "reproduction": [call.model_dump() for call in (f.reproduction or [])],
+                        "controls": serialize_controls(g.finding_controls(f)),
                     }
                     for f in g.findings
                 ],
