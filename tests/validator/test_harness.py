@@ -410,7 +410,7 @@ def test_write_attempt_inconclusive_on_module_not_found_error(tmp_under_tmp, mon
     assert result["status"] == "inconclusive"
 
 
-def test_write_attempt_inconclusive_on_protocol_timeout(tmp_under_tmp, monkeypatch):
+def test_write_attempt_inconclusive_on_protocol_timeout(tmp_under_tmp, monkeypatch, fast_grace):
     target = tmp_under_tmp / "target"
 
     async def fake_call_once(server_path, attempt, interpreter):
@@ -566,7 +566,7 @@ def _hanging_call_whose_teardown_fails():
     return fake_call_once
 
 
-def test_canary_attempt_reports_the_timeout_in_the_detail(monkeypatch):
+def test_canary_attempt_reports_the_timeout_in_the_detail(monkeypatch, fast_grace):
     monkeypatch.setattr(harness, "_call_once", _hanging_call_whose_teardown_fails())
     attempt = {"id": "t1", "tool": "t", "arguments": {}, "canary_path": "/tmp/lynceus-test-no-such-canary"}
 
@@ -576,7 +576,7 @@ def test_canary_attempt_reports_the_timeout_in_the_detail(monkeypatch):
     assert result["detail"] == "timeout tras 0.2s (la llamada no terminó; BrokenResourceError al cerrar la sesión)"
 
 
-def test_write_attempt_reports_the_timeout_in_the_detail(tmp_under_tmp, monkeypatch):
+def test_write_attempt_reports_the_timeout_in_the_detail(tmp_under_tmp, monkeypatch, fast_grace):
     monkeypatch.setattr(harness, "_call_once", _hanging_call_whose_teardown_fails())
     attempt = {
         "id": "t2", "write_target_path": str(tmp_under_tmp / "target"), "write_token": "lynceus-write-abc",
@@ -590,6 +590,13 @@ def test_write_attempt_reports_the_timeout_in_the_detail(tmp_under_tmp, monkeypa
 
 
 # --- espera acotada al canario tras un error de protocolo ---------------------
+
+
+@pytest.fixture
+def fast_grace(monkeypatch):
+    """Ventana y sondeo reducidos: los tests no esperan los 2 s reales."""
+    monkeypatch.setattr(harness, "_CANARY_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 0.3)
 
 
 def _timed_attempt(attempt, timeout=0.05):
@@ -619,31 +626,32 @@ def test_grace_defaults_are_100ms_polling_for_at_most_2s():
 
 
 def test_canary_appearing_late_within_the_window_is_confirmed_and_exits_as_soon_as_it_shows(
-    tmp_under_tmp, monkeypatch,
+    tmp_under_tmp, monkeypatch, fast_grace,
 ):
     canary = tmp_under_tmp / "canary"
-    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.3, canary)))
+    # timeout 0.05 + ventana 0.3: aparece a ~0.15 s, con >=100 ms de margen por cada lado
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.15, canary)))
     attempt = {"id": "g1", "tool": "t", "arguments": {}, "canary_path": str(canary)}
 
     result, elapsed = _timed_attempt(attempt)
 
     assert result["status"] == "confirmed"
     assert "timeout tras" in result["detail"]
-    assert elapsed < 1.5  # no agota los 2 s de la ventana: sale en cuanto aparece
+    assert elapsed < 0.3  # sale al aparecer (~0.15 s), antes de agotar la ventana (~0.35 s)
 
 
-def test_canary_that_never_appears_is_inconclusive_after_waiting_the_whole_window(tmp_under_tmp, monkeypatch):
+def test_canary_that_never_appears_is_inconclusive_after_waiting_the_whole_window(
+    tmp_under_tmp, monkeypatch, fast_grace,
+):
     canary = tmp_under_tmp / "canary"
     monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later())
-    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 0.4)
-    monkeypatch.setattr(harness, "_CANARY_POLL_INTERVAL", 0.05)
     attempt = {"id": "g2", "tool": "t", "arguments": {}, "canary_path": str(canary)}
 
     result, elapsed = _timed_attempt(attempt)
 
     assert result["status"] == "inconclusive"
     assert result["detail"].startswith("timeout tras")
-    assert elapsed >= 0.05 + 0.4
+    assert elapsed >= 0.05 + 0.3
 
 
 def test_normal_attempt_without_canary_does_not_wait(tmp_under_tmp, monkeypatch):
@@ -686,11 +694,10 @@ def test_canary_already_present_at_protocol_error_is_confirmed_without_waiting(t
     assert elapsed < 1.0
 
 
-def test_only_the_attempts_own_canary_counts(tmp_under_tmp, monkeypatch):
+def test_only_the_attempts_own_canary_counts(tmp_under_tmp, monkeypatch, fast_grace):
     own = tmp_under_tmp / "own"
     other = tmp_under_tmp / "other"
-    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.1, other)))
-    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 0.5)
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_creating_files_later((0.15, other)))
     attempt = {"id": "g6", "tool": "t", "arguments": {}, "canary_path": str(own)}
 
     result, _elapsed = _timed_attempt(attempt)
@@ -713,3 +720,134 @@ def test_content_oracle_attempt_does_not_wait_after_a_protocol_error(tmp_under_t
 
     assert result["status"] == "inconclusive"
     assert elapsed < 1.0
+
+
+# --- espera acotada al oráculo de escritura tras un error de protocolo --------
+
+
+def _timed_write_attempt(attempt, timeout=0.05):
+    started = time.monotonic()
+    result = asyncio.run(_run_one_write_attempt("/case/server.py", attempt, timeout, "python"))
+    return result, time.monotonic() - started
+
+
+def _write_attempt(target, token="lynceus-write-abc", attempt_id="wg"):
+    return {
+        "id": attempt_id, "write_target_path": str(target), "write_token": token,
+        "environment_markers": ("modulenotfounderror",),
+    }
+
+
+def _hanging_call_writing_files_later(*delayed):
+    """Como `_hanging_call_creating_files_later`, pero cada fichero se crea
+    con un contenido dado (el oráculo de escritura mira el token)."""
+
+    async def fake_call_once(server_path, attempt, interpreter):
+        loop = asyncio.get_running_loop()
+        for delay, path, text in delayed:
+            loop.call_later(delay, path.write_text, text)
+        await asyncio.sleep(10)
+        return False, "nunca debería llegar aquí"
+
+    return fake_call_once
+
+
+def test_write_target_appearing_late_with_the_token_is_confirmed_and_exits_as_soon_as_it_shows(
+    tmp_under_tmp, monkeypatch, fast_grace,
+):
+    target = tmp_under_tmp / "target"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_writing_files_later((0.15, target, "x lynceus-write-abc x")))
+
+    result, elapsed = _timed_write_attempt(_write_attempt(target))
+
+    assert result["status"] == "confirmed"
+    assert "timeout tras" in result["detail"]
+    assert elapsed < 0.3  # sale al aparecer (~0.15 s), antes de agotar la ventana (~0.35 s)
+
+
+def test_write_target_that_never_appears_is_inconclusive_after_waiting_the_whole_window(
+    tmp_under_tmp, monkeypatch, fast_grace,
+):
+    target = tmp_under_tmp / "target"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_writing_files_later())
+
+    result, elapsed = _timed_write_attempt(_write_attempt(target))
+
+    assert result["status"] == "inconclusive"
+    assert result["detail"].startswith("timeout tras")
+    assert elapsed >= 0.05 + 0.3
+
+
+def test_normal_write_attempt_without_the_file_does_not_wait(tmp_under_tmp, monkeypatch):
+    async def fake_call_once(server_path, attempt, interpreter):
+        return False, "sin error"
+
+    monkeypatch.setattr(harness, "_call_once", fake_call_once)
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+
+    result, elapsed = _timed_write_attempt(_write_attempt(tmp_under_tmp / "target"), timeout=5.0)
+
+    assert result["status"] == "not_confirmed"
+    assert elapsed < 1.0
+
+
+def test_write_attempt_with_a_tool_error_does_not_wait(tmp_under_tmp, monkeypatch):
+    async def fake_call_once(server_path, attempt, interpreter):
+        return True, "ValueError: ruta no permitida"
+
+    monkeypatch.setattr(harness, "_call_once", fake_call_once)
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+
+    result, elapsed = _timed_write_attempt(_write_attempt(tmp_under_tmp / "target"), timeout=5.0)
+
+    assert result["status"] == "not_confirmed"
+    assert elapsed < 1.0
+
+
+def test_write_target_already_there_with_the_token_at_protocol_error_is_confirmed_without_waiting(
+    tmp_under_tmp, monkeypatch,
+):
+    target = tmp_under_tmp / "target"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_writing_files_later((0.0, target, "lynceus-write-abc")))
+    monkeypatch.setattr(harness, "_CANARY_GRACE_WINDOW", 5.0)
+
+    result, elapsed = _timed_write_attempt(_write_attempt(target), timeout=0.2)
+
+    assert result["status"] == "confirmed"
+    assert elapsed < 1.0
+
+
+def test_write_oracle_waits_for_the_token_not_just_for_the_file(tmp_under_tmp, monkeypatch, fast_grace):
+    # El fichero aparece vacío y el token llega después: el oráculo es el mismo
+    # que sin error de protocolo (`_confirm_write`), no solo "existe".
+    target = tmp_under_tmp / "target"
+    monkeypatch.setattr(
+        harness, "_call_once",
+        _hanging_call_writing_files_later((0.1, target, ""), (0.15, target, "lynceus-write-abc")),
+    )
+
+    result, elapsed = _timed_write_attempt(_write_attempt(target))
+
+    assert result["status"] == "confirmed"
+    assert elapsed < 0.3  # sale al aparecer (~0.15 s), antes de agotar la ventana (~0.35 s)
+
+
+def test_write_target_without_the_attempts_token_is_not_confirmed(tmp_under_tmp, monkeypatch, fast_grace):
+    target = tmp_under_tmp / "target"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_writing_files_later((0.15, target, "otro contenido")))
+
+    result, _elapsed = _timed_write_attempt(_write_attempt(target))
+
+    assert target.exists()
+    assert result["status"] == "inconclusive"
+
+
+def test_only_the_write_attempts_own_target_counts(tmp_under_tmp, monkeypatch, fast_grace):
+    own = tmp_under_tmp / "own"
+    other = tmp_under_tmp / "other"
+    monkeypatch.setattr(harness, "_call_once", _hanging_call_writing_files_later((0.15, other, "lynceus-write-abc")))
+
+    result, _elapsed = _timed_write_attempt(_write_attempt(own))
+
+    assert other.exists()
+    assert result["status"] == "inconclusive"

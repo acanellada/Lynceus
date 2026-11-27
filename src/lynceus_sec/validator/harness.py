@@ -60,6 +60,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -125,16 +126,19 @@ _TIMEOUT_TOLERANCE = 0.05
 # solo ejecuta `touch` cuando el comando anterior termina, y eso ocurre al
 # cerrarse la sesión. Se sondea cada `_CANARY_POLL_INTERVAL` hasta
 # `_CANARY_GRACE_WINDOW` y se sale en cuanto aparece. Solo con error de
-# protocolo y solo el `canary_path` único de ese intento: un intento que
-# termina con normalidad no espera nunca.
+# protocolo y solo el oráculo único de ese intento (su `canary_path`, o su
+# `write_target_path` con su token): un intento que termina con normalidad
+# no espera nunca.
 _CANARY_GRACE_WINDOW = 2.0
 _CANARY_POLL_INTERVAL = 0.1
 
 
-async def _canary_appears_within_grace(canary_path: Path) -> bool:
+async def _oracle_holds_within_grace(check: Callable[[], bool]) -> bool:
+    """`check` es el oráculo del propio intento (fichero creado, o fichero
+    objetivo con su token); se evalúa ya y luego cada `_CANARY_POLL_INTERVAL`."""
     deadline = time.monotonic() + _CANARY_GRACE_WINDOW
     while True:
-        if canary_path.exists():
+        if check():
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -308,7 +312,10 @@ async def _run_one_write_attempt(
     except Exception as exc:  # noqa: BLE001 - cualquier fallo se clasifica, nunca se propaga
         protocol_error = _describe_protocol_error(exc, time.monotonic() - started, timeout)
 
-    write_confirmed = _confirm_write(target_path, attempt["write_token"])
+    write_token = attempt["write_token"]
+    write_confirmed = _confirm_write(target_path, write_token)
+    if not write_confirmed and protocol_error:
+        write_confirmed = await _oracle_holds_within_grace(lambda: _confirm_write(target_path, write_token))
     error_kind = "protocol" if protocol_error else ("tool" if tool_error else None)
     environment_markers = attempt.get("environment_markers", _ENV_ERROR_MARKERS)
     return _classify_attempt(
@@ -342,7 +349,7 @@ async def _run_one_attempt(
     elif canary_path is not None:
         canary_exists = Path(canary_path).exists()
         if not canary_exists and protocol_error:
-            canary_exists = await _canary_appears_within_grace(Path(canary_path))
+            canary_exists = await _oracle_holds_within_grace(Path(canary_path).exists)
     else:
         # Sin canario propio (p.ej. las cargas de URL de SSRF): el harness no
         # puede confirmar nada por sí mismo, la confirmación por token vive
