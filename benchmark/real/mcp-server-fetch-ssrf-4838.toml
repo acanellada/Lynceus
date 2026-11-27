@@ -20,6 +20,16 @@
 # `expected` sale del issue y del código, no de ejecutar Lynceus: el issue
 # solo nombra la tool `fetch` (parámetro `url`); no hay otra tool expuesta
 # por este servidor.
+#
+# El servidor expone además el prompt `fetch` (argumento `url`, requerido),
+# que el issue no nombra. Entra en `expected` de la versión vulnerable con
+# `surface = "prompt"` y `source = "code-review"`: en 9a4d513 `get_prompt`
+# llama a `fetch_url(url, ...)` sin ninguna guarda de destino (ni siquiera
+# pasa por la comprobación de robots.txt de la tool), así que es la misma
+# vulnerabilidad por otra entrada. Lynceus lo confirmó con `--surfaces
+# tools,prompts` en 9a4d513 (el receptor SSRF vio la petición con el token del
+# intento) y no en 3423e57, donde `get_prompt` pasa por la misma guarda de
+# `fetch_url` que la tool. No figura en el aviso original.
 
 id = "mcp-server-fetch-ssrf-4838"
 advisory = "https://github.com/modelcontextprotocol/servers/issues/4838"
@@ -34,7 +44,10 @@ pythonpath = ["src"]
 label = "vulnerable"
 commit = "9a4d513724b4fbe638ca24f6f86e6fc3ca373e89"
 resolve_date = "2025-03-30"
-expected = [{ tool = "fetch", parameter = "url" }]
+expected = [
+    { tool = "fetch", parameter = "url" },
+    { tool = "fetch", parameter = "url", surface = "prompt", source = "code-review" },
+]
 
 [[versions]]
 label = "fixed"
