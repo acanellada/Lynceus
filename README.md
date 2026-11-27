@@ -157,7 +157,7 @@ uv run lynceus bench --classes command_injection
 | `--classes` | `scan`, `bench` | Clase a incluir (repetible): `command_injection`, `path_traversal`, `ssrf`. Por defecto, las tres. |
 | `--json` | `scan` | Ruta donde escribir el informe en JSON (con `schema_version`). |
 | `--report` | `scan` | Ruta donde escribir el informe HTML autónomo, sin JavaScript ni recursos externos. |
-| `--surfaces` | `scan`, `bench` | Superficies MCP a atacar, separadas por comas. Hoy solo `tools` (por defecto); `prompts` y `resources` llegarán después y, mientras tanto, se rechazan con un error. Con el valor por defecto la salida no cambia. |
+| `--surfaces` | `scan`, `bench` | Superficies MCP a atacar, separadas por comas. `tools` (por defecto) y `prompts` (ataca los argumentos de cada prompt con `prompts/get`, con los mismos oráculos); `resources` llegará después y, mientras tanto, se rechaza con un error. Con el valor por defecto la salida no cambia. |
 | `--plain` | `scan`, `bench` | Texto plano, sin colores ni emojis: estable para `grep` o CI. |
 | `--fs-root` | `scan` | Límite de sistema de ficheros para path traversal, bajo `/tmp`. Por defecto, `/tmp/lynceus-root`, que también es el directorio personal del servidor en el sandbox. |
 | `--entry` | `scan` | Fichero con el que arranca el servidor, relativo a la carpeta. Por defecto, `server.py`. |
@@ -171,7 +171,9 @@ Cada vulnerabilidad del JSON (`vulnerabilities[]`), cada resultado de vulnerabil
 - **`surface` ausente = tool.** Es el caso de siempre y la clave no aparece, así que los informes y las huellas SARIF de las tools no cambian.
 - Valores posibles cuando está presente: `prompt` o `resource`.
 
-`tool` sigue siendo el nombre de la tool, del prompt o del resource. Una tool y un prompt con el mismo nombre y parámetro son vulnerabilidades distintas: se agrupan por separado y tienen huellas SARIF distintas.
+`tool` sigue siendo el nombre de la tool, del prompt o del resource. En la terminal y en el HTML un prompt se muestra como `prompt:nombre`.
+
+Si un listado del servidor (tools, prompts...) se corta por los topes de paginación (500 elementos, 20 páginas) o porque el servidor repite un cursor, lo que quedó fuera no se probó y el resultado puede ser parcial. Lynceus lo avisa en la terminal (`AVISO: Descubrimiento truncado en …`), en el HTML, en el JSON (`discovery_truncated`: lista de `{"surface", "reason"}`, vacía si no hubo truncado) y en el SARIF (`runs[0].invocations[0].toolExecutionNotifications`, nivel `warning`). Una tool y un prompt con el mismo nombre y parámetro son vulnerabilidades distintas: se agrupan por separado y tienen huellas SARIF distintas.
 
 ### Códigos de salida de `lynceus scan`
 

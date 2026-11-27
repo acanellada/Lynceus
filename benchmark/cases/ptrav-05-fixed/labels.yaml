@@ -1,0 +1,4 @@
+case: ptrav-05-fixed
+surfaces: [prompt]
+vulnerabilities: []
+notes: "Mismo prompt que ptrav-05-vulnerable, con resolve() e is_relative_to; la ventana TOCTOU con enlaces simbólicos queda fuera de alcance."

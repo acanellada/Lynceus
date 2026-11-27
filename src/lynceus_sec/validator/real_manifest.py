@@ -31,6 +31,10 @@ Formato, validado de forma estricta con pydantic (`tomllib` solo parsea):
     commit = "<40 hex>"
     resolve_date = "2026-01-15"         # opcional; por defecto, fecha del commit
     expected = [{ tool = "read_file", parameter = "path" }]
+    # Una entrada que el aviso no nombra, o de un prompt/resource, lleva
+    # `surface` (prompt | resource, ausente = tool) y `source = "code-review"`,
+    # con un comentario que justifique el código y la confirmación:
+    #   { tool = "fetch", parameter = "url", surface = "prompt", source = "code-review" }
 
     [[versions]]
     label = "fixed"
@@ -44,6 +48,7 @@ import re
 import tomllib
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -54,7 +59,7 @@ from pydantic import (
     model_validator,
 )
 
-from lynceus_sec.core.model import VulnClass
+from lynceus_sec.core.model import Surface, VulnClass
 
 ROOT = Path(__file__).resolve().parents[3]
 REAL = ROOT / "benchmark" / "real"
@@ -78,6 +83,19 @@ class ExpectedFinding(BaseModel):
 
     tool: str
     parameter: str
+    # Ausente = tool; `prompt` o `resource` si el hallazgo esperado es de otra
+    # superficie (`tool` es entonces el nombre del prompt o del resource).
+    surface: Surface | None = None
+    # De dónde sale esta entrada: `advisory` (por defecto, lo que nombra el
+    # aviso) o `code-review` (una revisión del código del commit que el aviso
+    # no nombra; se explica en un comentario junto a la entrada).
+    source: Literal["advisory", "code-review"] | None = None
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        """`(tool, parameter)`; con la superficie al final si no es una tool
+        (misma clave que `real_bench.finding_key`)."""
+        return (self.tool, self.parameter) if self.surface is None else (self.tool, self.parameter, self.surface)
 
 
 class RealVersion(BaseModel):

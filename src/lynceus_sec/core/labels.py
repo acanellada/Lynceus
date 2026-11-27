@@ -24,6 +24,25 @@ class _LabelsFile(BaseModel):
     case: str
     vulnerabilities: list[_VulnEntry]
     notes: str | None = None
+    # Superficies que ejercita el caso, además de (o en vez de) las tools. Solo
+    # hace falta declararlas en los casos de prompts/resources: sin este campo
+    # el caso es de tools. Los casos corregidos no tienen etiquetas, así que no
+    # se pueden deducir de ellas.
+    surfaces: list[Surface] | None = None
+
+
+def load_case_surfaces(benchmark_dir: Path) -> dict[str, frozenset[str | None]]:
+    """Superficies que necesita cada caso (`None` = tools) para ejecutarse:
+    las declaradas en `surfaces`, o solo las tools por defecto. Un caso solo
+    se ejecuta si todas están activadas (`--surfaces`)."""
+    result: dict[str, frozenset[str | None]] = {}
+    for case_dir in sorted(p for p in benchmark_dir.iterdir() if p.is_dir()):
+        labels_path = case_dir / "labels.yaml"
+        if not labels_path.is_file():
+            continue
+        parsed = _LabelsFile.model_validate(yaml.safe_load(labels_path.read_text()))
+        result[case_dir.name] = frozenset(parsed.surfaces) if parsed.surfaces else frozenset({None})
+    return result
 
 
 def load_labels(benchmark_dir: Path) -> dict[str, list[Label]]:

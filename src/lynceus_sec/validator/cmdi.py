@@ -18,10 +18,15 @@ from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
 from lynceus_sec.validator.common import (
+    DEFAULT_SURFACES,
     base_arguments,
     discover_tools_via_pool,
     new_sandbox_container_name,
+    prompt_attempts,
+    record_discovery,
     string_params,
+    subject_of,
+    surface_kwargs,
 )
 from lynceus_sec.validator.payloads import build_payloads, build_probe_payload
 from lynceus_sec.validator.runner import (
@@ -103,7 +108,9 @@ def _confirmation(attempt: dict[str, Any]) -> dict[str, Any]:
         "technique": attempt["technique"],
         "payload": attempt["payload"],
         "evidence": f"Canario creado en {attempt['canary_path']}",
-        "reproduction": [ReproductionCall(tool=attempt["tool"], arguments=attempt["arguments"])],
+        "reproduction": [
+            ReproductionCall(tool=attempt["tool"], arguments=attempt["arguments"], surface=attempt.get("surface"))
+        ],
     }
 
 
@@ -122,7 +129,7 @@ def attempts_to_findings(
     results_by_id = {result["id"]: result for result in results}
 
     capability_keys = {
-        (attempt["tool"], attempt["parameter"])
+        (attempt.get("surface"), attempt["tool"], attempt["parameter"])
         for attempt in attempts
         if attempt.get("kind") == "probe"
         and (result := results_by_id.get(attempt["id"])) is not None
@@ -131,13 +138,15 @@ def attempts_to_findings(
 
     findings: list[Finding] = []
     inconclusive: list[dict[str, Any]] = []
-    capabilities_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    capabilities_by_key: dict[tuple[str | None, str, str], dict[str, Any]] = {}
 
     def _capability_entry(attempt: dict[str, Any]) -> dict[str, Any]:
-        key = (attempt["tool"], attempt["parameter"])
+        key = (attempt.get("surface"), attempt["tool"], attempt["parameter"])
         return capabilities_by_key.setdefault(
             key,
             {
+                # `surface` solo si no es una tool (ausente = tool)
+                **({"surface": attempt["surface"]} if attempt.get("surface") else {}),
                 "tool": attempt["tool"], "parameter": attempt["parameter"], "probe": None,
                 "confirmations": [], "blocked_techniques": [],
             },
@@ -145,7 +154,7 @@ def attempts_to_findings(
 
     for attempt in attempts:
         kind = attempt.get("kind", "injection")
-        key = (attempt["tool"], attempt["parameter"])
+        key = (attempt.get("surface"), attempt["tool"], attempt["parameter"])
         result = results_by_id.get(attempt["id"])
 
         if result is None:
@@ -172,10 +181,11 @@ def attempts_to_findings(
                         rule_id=f"cmdi-{attempt['technique']}",
                         vuln_class=VulnClass.COMMAND_INJECTION,
                         tool=attempt["tool"],
+                        surface=attempt.get("surface"),
                         severity="critical",
                         message=(
                             f"Inyección de comandos confirmada en el parámetro "
-                            f"{attempt['parameter']!r} de la tool {attempt['tool']!r} "
+                            f"{attempt['parameter']!r} de {subject_of(attempt)} "
                             f"({attempt['technique']})"
                         ),
                         evidence=f"Canario creado en {attempt['canary_path']}",
@@ -183,7 +193,11 @@ def attempts_to_findings(
                         parameter=attempt["parameter"],
                         technique=attempt["technique"],
                         payload=attempt["payload"],
-                        reproduction=[ReproductionCall(tool=attempt["tool"], arguments=attempt["arguments"])],
+                        reproduction=[
+                            ReproductionCall(
+                                tool=attempt["tool"], arguments=attempt["arguments"], surface=attempt.get("surface"),
+                            )
+                        ],
                     )
                 )
         elif status == "inconclusive":
@@ -203,6 +217,13 @@ def attempts_to_findings(
     return findings, inconclusive, capabilities
 
 
+def _all_attempts(tools: Any, surfaces: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Intentos sobre las tools y/o los prompts descubiertos, según `surfaces`."""
+    return (build_attempts(tools) if "tools" in surfaces else []) + (
+        prompt_attempts(build_attempts, tools) if "prompts" in surfaces else []
+    )
+
+
 def validate_case(
     case_dir: Path,
     *,
@@ -214,6 +235,7 @@ def validate_case(
     server_python: str | None = None,
     jobs: int = 1,
     ctx: ParallelContext | None = None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> tuple[list[Finding], list[dict[str, Any]], list[dict[str, Any]]]:
     """Con `jobs <= 1` (o sin `ctx`), exactamente el comportamiento de
     siempre: un único contenedor de descubrimiento y uno de validación,
@@ -226,9 +248,10 @@ def validate_case(
     if jobs <= 1 or ctx is None:
         tools = run_harness(
             case_dir, image=image, timeout=discover_timeout, entry=entry,
-            pythonpath=pythonpath, server_python=server_python,
+            pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
         )
-        attempts = build_attempts(tools)
+        record_discovery(tools)
+        attempts = _all_attempts(tools, surfaces)
         if not attempts:
             return [], [], []
 
@@ -243,10 +266,11 @@ def validate_case(
         tools = discover_tools_via_pool(
             ctx, case_dir, image=image, timeout=discover_timeout, entry=entry,
             pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
-            run_harness=run_harness, kill_container=kill_container,
+            run_harness=run_harness, kill_container=kill_container, **surface_kwargs(surfaces),
         )
+        record_discovery(tools)
 
-        attempts = build_attempts(tools)
+        attempts = _all_attempts(tools, surfaces)
         if not attempts:
             return [], [], []
 

@@ -1,0 +1,8 @@
+case: ptrav-05-vulnerable
+surfaces: [prompt]
+vulnerabilities:
+  - class: path_traversal
+    tool: summarize_doc
+    surface: prompt
+    file: server.py
+    parameter: name

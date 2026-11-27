@@ -1,0 +1,8 @@
+case: cmdi-05-vulnerable
+surfaces: [prompt]
+vulnerabilities:
+  - class: command_injection
+    tool: diagnose_host
+    surface: prompt
+    file: server.py
+    parameter: host

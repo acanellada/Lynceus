@@ -12,15 +12,18 @@ compatibilidad) y `lynceus bench` (las tres clases, con tabla agregada). Sin
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from lynceus_sec.core.labels import load_labels
+from lynceus_sec.core.labels import load_case_surfaces, load_labels
 from lynceus_sec.core.metrics import Metrics, compute_metrics
 from lynceus_sec.core.model import Finding, Label, VulnClass
+from lynceus_sec.core.surfaces import enabled_finding_surfaces
+from lynceus_sec.validator.common import DEFAULT_SURFACES
 from lynceus_sec.validator.parallel import ParallelContext
 from lynceus_sec.validator.runner import RunnerError
 
@@ -157,12 +160,18 @@ def run_class_benchmark(
     on_case_done: OnCaseDone | None = None,
     jobs: int = 1,
     ctx: ParallelContext | None = None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> BenchResult:
     """Ejecuta la validación dinámica de `class_name` sobre `bench_dir` (por
     defecto `benchmark/cases`). Con `jobs <= 1` (o sin `ctx`), exactamente
     el bucle secuencial de siempre. Con `jobs > 1`, los casos de esta clase
     se reparten entre los hilos coordinadores de `_run_cases_in_parallel`,
-    compartiendo el pool y el semáforo de `ctx`."""
+    compartiendo el pool y el semáforo de `ctx`.
+
+    `surfaces` (`--surfaces`): un caso solo se ejecuta, y sus etiquetas solo
+    cuentan, si todas las superficies que necesita están activadas (ver
+    `labels.load_case_surfaces`). Con las superficies por defecto los casos
+    de prompts no se ejecutan y la salida es la de siempre."""
     bench_dir = bench_dir or BENCH
     config = CLASS_CONFIG[class_name]
     prefix = config["prefix"]
@@ -170,8 +179,19 @@ def run_class_benchmark(
     validate_case = validate_case_for(vuln_class)
 
     labels_by_case = load_labels(bench_dir)
-    cases = sorted(p for p in bench_dir.iterdir() if p.is_dir() and p.name.startswith(prefix))
-    class_labels = {case_id: labels for case_id, labels in labels_by_case.items() if case_id.startswith(prefix)}
+    enabled = enabled_finding_surfaces(surfaces)
+    needed = load_case_surfaces(bench_dir)
+    runnable = {case_id for case_id, wanted in needed.items() if wanted <= enabled}
+    cases = sorted(
+        p for p in bench_dir.iterdir()
+        if p.is_dir() and p.name.startswith(prefix) and (p.name in runnable or p.name not in needed)
+    )
+    class_labels = {
+        case_id: labels for case_id, labels in labels_by_case.items()
+        if case_id.startswith(prefix) and case_id in runnable
+    }
+    if tuple(surfaces) != DEFAULT_SURFACES:
+        validate_case = functools.partial(validate_case, surfaces=tuple(surfaces))
 
     if jobs <= 1 or ctx is None:
         case_results = _run_cases_sequentially(cases, validate_case, on_case_start, on_case_done)
@@ -197,13 +217,13 @@ def _assemble_bench_result(
     metrics = compute_metrics(all_findings, class_labels)
 
     labeled_tool_keys = {
-        (case_id, label.tool)
+        (case_id, label.surface, label.tool)
         for case_id, labels in class_labels.items()
         for label in labels
     }
-    found_tool_keys = {(finding.case, finding.tool) for finding in all_findings}
+    found_tool_keys = {(finding.case, finding.surface, finding.tool) for finding in all_findings}
     inconclusive_tool_keys = {
-        (case_id, item["tool"])
+        (case_id, item.get("surface"), item["tool"])
         for case_id, items in inconclusive_by_case.items()
         for item in items
     }

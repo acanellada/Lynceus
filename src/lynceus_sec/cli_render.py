@@ -42,10 +42,13 @@ from lynceus_sec.report import (
     SSRF_RECEIVER_NOTE,
     FindingGroup,
     count_phrase,
+    discovery_error_text,
+    discovery_warning_text,
     format_calls,
     group_findings,
     positive_control_summary_phrase,
     summarize_positive_controls,
+    surface_label,
 )
 
 AMBER = "#b9770e"
@@ -208,7 +211,7 @@ def _findings_summary_table(groups: list[FindingGroup]) -> Table:
         severity_label = SEVERITY_LABELS.get(group.severity, group.severity)
         table.add_row(
             Text(severity_label, style=f"bold {RED}"),
-            Text(sanitize_untrusted(group.tool)),
+            Text(sanitize_untrusted(surface_label(group.surface, group.tool))),
             Text(sanitize_untrusted(group.parameter)),
             Text(class_label),
             Text(str(len(group.findings))),
@@ -226,7 +229,7 @@ def _finding_detail_panel(index: int, group: FindingGroup) -> Panel:
     header.append(f"Vulnerabilidad {index}", style=f"bold {AMBER_BRIGHT}")
     header.append(f" · {severity_label}", style=f"bold {RED}")
     header.append(" · ")
-    header.append(sanitize_untrusted(group.tool), style="bold")
+    header.append(sanitize_untrusted(surface_label(group.surface, group.tool)), style="bold")
     if group.parameter:
         header.append(f" (parámetro {sanitize_untrusted(group.parameter)})")
     header.append(f" · {class_label}", style=GOLD)
@@ -251,7 +254,7 @@ def _render_findings_plain(console: Console, groups: list[FindingGroup]) -> None
         class_label = CLASS_LABELS.get(group.vuln_class.value, group.vuln_class.value)
         severity_label = SEVERITY_LABELS.get(group.severity, group.severity)
         console.print(
-            f"  {index}. gravedad={severity_label} tool={sanitize_untrusted(group.tool)} "
+            f"  {index}. gravedad={severity_label} tool={sanitize_untrusted(surface_label(group.surface, group.tool))} "
             f"parametro={sanitize_untrusted(group.parameter)} clase={class_label} "
             f"tecnicas={len(group.findings)}"
         )
@@ -262,7 +265,7 @@ def _render_findings_plain(console: Console, groups: list[FindingGroup]) -> None
         class_label = CLASS_LABELS.get(group.vuln_class.value, group.vuln_class.value)
         severity_label = SEVERITY_LABELS.get(group.severity, group.severity)
         console.print(
-            f"  [{index}] tool={sanitize_untrusted(group.tool)} parametro={sanitize_untrusted(group.parameter)} "
+            f"  [{index}] tool={sanitize_untrusted(surface_label(group.surface, group.tool))} parametro={sanitize_untrusted(group.parameter)} "
             f"clase={class_label} gravedad={severity_label}"
         )
         for finding in group.findings:
@@ -300,7 +303,7 @@ def render_inconclusive(console: Console, inconclusive_by_class: dict[str, list[
             class_label = CLASS_LABELS.get(class_name, class_name)
             for item in items:
                 console.print(
-                    f"  - clase={class_label} tool={sanitize_untrusted(item.get('tool'))} "
+                    f"  - clase={class_label} tool={sanitize_untrusted(surface_label(item.get('surface'), item.get('tool')))} "
                     f"parametro={sanitize_untrusted(item.get('parameter'))} "
                     f"tecnica={sanitize_untrusted(item.get('technique'))} "
                     f"detalle={sanitize_untrusted(str(item.get('detail') or item.get('status')))}"
@@ -321,7 +324,7 @@ def render_inconclusive(console: Console, inconclusive_by_class: dict[str, list[
         for item in items:
             table.add_row(
                 Text(class_label),
-                Text(sanitize_untrusted(str(item.get("tool")))),
+                Text(sanitize_untrusted(str(surface_label(item.get("surface"), item.get("tool"))))),
                 Text(sanitize_untrusted(str(item.get("parameter")))),
                 Text(sanitize_untrusted(str(item.get("technique")))),
                 Text(sanitize_untrusted(str(item.get("detail") or item.get("status")))),
@@ -345,7 +348,7 @@ def render_positive_controls(console: Console, positive_controls_by_class: dict[
         for class_name, item in confirmed_items:
             class_label = CLASS_LABELS.get(class_name, class_name)
             console.print(
-                f"  - clase={class_label} tool={sanitize_untrusted(item.get('tool'))} "
+                f"  - clase={class_label} tool={sanitize_untrusted(surface_label(item.get('surface'), item.get('tool')))} "
                 f"parametro={sanitize_untrusted(item.get('parameter'))}"
             )
         return
@@ -362,7 +365,7 @@ def render_positive_controls(console: Console, positive_controls_by_class: dict[
         class_label = CLASS_LABELS.get(class_name, class_name)
         table.add_row(
             Text(class_label),
-            Text(sanitize_untrusted(str(item.get("tool")))),
+            Text(sanitize_untrusted(str(surface_label(item.get("surface"), item.get("tool"))))),
             Text(sanitize_untrusted(str(item.get("parameter")))),
         )
     console.print(table)
@@ -376,7 +379,7 @@ def _capability_detail_panel(index: int, class_name: str, item: dict) -> Panel:
     header = Text()
     header.append(f"Capacidad {index}", style=f"bold {GOLD}")
     header.append(" · ")
-    header.append(sanitize_untrusted(item.get("tool")), style="bold")
+    header.append(sanitize_untrusted(surface_label(item.get("surface"), item.get("tool"))), style="bold")
     if item.get("parameter"):
         header.append(f" (parámetro {sanitize_untrusted(item['parameter'])})")
     header.append(f" · {class_label}", style=GOLD)
@@ -423,7 +426,7 @@ def render_capabilities(console: Console, capabilities_by_class: dict[str, list[
             class_label = CLASS_LABELS.get(class_name, class_name)
             for item in items:
                 console.print(
-                    f"  - clase={class_label} tool={sanitize_untrusted(item.get('tool'))} "
+                    f"  - clase={class_label} tool={sanitize_untrusted(surface_label(item.get('surface'), item.get('tool')))} "
                     f"parametro={sanitize_untrusted(item.get('parameter'))}"
                 )
                 probe = item.get("probe")
@@ -459,7 +462,7 @@ def render_capabilities(console: Console, capabilities_by_class: dict[str, list[
             filter_label = Text("eludible", style=f"bold {YELLOW}") if item.get("bypassable_filter") else Text("")
             table.add_row(
                 Text(class_label),
-                Text(sanitize_untrusted(item.get("tool"))),
+                Text(sanitize_untrusted(surface_label(item.get("surface"), item.get("tool")))),
                 Text(sanitize_untrusted(item.get("parameter"))),
                 Text(str(len(item.get("confirmations", [])))),
                 filter_label,
@@ -580,14 +583,17 @@ def render_real_versions_table(console: Console, results: list, *, plain: bool) 
     if not results:
         return
 
-    def _pairs(pairs: list[tuple[str, str]]) -> str:
+    def _pairs(pairs: list[tuple[str, ...]]) -> str:
         """Deduplica antes de mostrar: una vulnerabilidad real con varias
         técnicas confirmadas aporta el mismo `(tool, parameter)` una vez por
         técnica, pero aquí solo importa qué combinaciones se encontraron."""
         if not pairs:
             return "—" if not plain else "-"
         deduped = dict.fromkeys(pairs)
-        return ", ".join(f"{sanitize_untrusted(tool)}/{sanitize_untrusted(parameter)}" for tool, parameter in deduped)
+        return ", ".join(
+            f"{sanitize_untrusted(surface_label(surface[0] if surface else None, tool))}/{sanitize_untrusted(parameter)}"
+            for tool, parameter, *surface in deduped
+        )
 
     if plain:
         console.print("[real] resultados por versión:")
@@ -841,3 +847,56 @@ def render_report_paths(
             text.append(f"Informe {label}: ", style=f"bold {GOLD}")
             text.append(path, style=GOLD)
             console.print(text)
+
+
+def render_discovery_truncated(
+    console: Console, items: list[dict[str, str]], *, plain: bool, errors: list[dict[str, str]] | None = None,
+) -> None:
+    """Aviso visible cuando algún listado (tools, prompts...) se truncó o falló:
+    sin él, un scan parcial parecería limpio. No imprime nada si no hay ni
+    truncados ni errores."""
+    texts = [discovery_warning_text(item) for item in items] + [discovery_error_text(e) for e in errors or []]
+    if not texts:
+        return
+    if plain:
+        for text in texts:
+            console.print(f"AVISO: {sanitize_untrusted(text)}")
+        return
+    body = Text("\n".join(sanitize_untrusted(text) for text in texts))
+    console.print(Panel(body, title=Text("⚠️  Escaneo parcial", style=f"bold {YELLOW}"), border_style=YELLOW))
+
+
+def render_unexpected_real_findings(console: Console, results: list, *, plain: bool) -> None:
+    """Hallazgos de la suite real que no están en `expected`, cada uno con su
+    reproducción: sin ella no se puede decidir si es un falso positivo o una
+    vulnerabilidad real aún sin etiquetar. No imprime nada si no hay ninguno
+    (lo normal con las superficies por defecto)."""
+    lines: list[str] = []
+    for result in results:
+        expected = set(result.expected)
+        shown: set[tuple] = set()
+        for finding in result.findings:
+            key = (finding.tool, finding.parameter) if finding.surface is None else (
+                finding.tool, finding.parameter, finding.surface,
+            )
+            if key in expected or key in shown:
+                continue
+            shown.add(key)
+            label = surface_label(finding.surface, finding.tool)
+            lines.append(
+                f"  cve={sanitize_untrusted(result.cve) or '-'} version={sanitize_untrusted(result.label)} "
+                f"hallazgo={sanitize_untrusted(label)}/{sanitize_untrusted(finding.parameter)} "
+                f"tecnica={sanitize_untrusted(finding.technique)}"
+            )
+            for call in format_calls(finding.reproduction):
+                lines.append(f"    reproduccion={sanitize_untrusted(call)}")
+            lines.append(f"    evidencia={sanitize_untrusted(finding.evidence)}")
+    if not lines:
+        return
+    heading = "[real] hallazgos no esperados (no están en `expected`):"
+    if plain:
+        console.print(heading)
+        for line in lines:
+            console.print(line)
+        return
+    console.print(Panel(Text("\n".join(lines)), title=Text(heading, style=f"bold {YELLOW}"), border_style=YELLOW))

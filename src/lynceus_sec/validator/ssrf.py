@@ -17,11 +17,16 @@ from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
 from lynceus_sec.validator.common import (
+    DEFAULT_SURFACES,
     ENVIRONMENT_MARKERS,
     base_arguments,
     neutral_value,
     new_sandbox_container_name,
+    prompt_attempts,
+    record_discovery,
     string_params,
+    subject_of,
+    surface_kwargs,
 )
 from lynceus_sec.validator.payloads import build_ssrf_payloads
 from lynceus_sec.validator.runner import (
@@ -143,17 +148,21 @@ def attempts_to_findings(
                     rule_id=f"ssrf-{attempt['technique']}",
                     vuln_class=VulnClass.SSRF,
                     tool=attempt["tool"],
+                    surface=attempt.get("surface"),
                     severity="high",
                     message=(
                         f"SSRF confirmado en el parámetro {attempt['parameter']!r} "
-                        f"de la tool {attempt['tool']!r} ({attempt['technique']})"
+                        f"de {subject_of(attempt)} ({attempt['technique']})"
                     ),
                     evidence=evidence,
                     validated=True,
                     parameter=attempt["parameter"],
                     technique=attempt["technique"],
                     payload=attempt["payload"],
-                    reproduction=[ReproductionCall(tool=c["tool"], arguments=c["arguments"]) for c in attempt["calls"]],
+                    reproduction=[
+                        ReproductionCall(tool=c["tool"], arguments=c["arguments"], surface=c.get("surface"))
+                        for c in attempt["calls"]
+                    ],
                 )
             )
         elif status == "inconclusive":
@@ -161,6 +170,13 @@ def attempts_to_findings(
         # not_confirmed: resultado negativo normal, ni Finding ni informe aparte
 
     return findings, inconclusive
+
+
+def _all_attempts(tools: Any, receiver_name: str, receiver_ip: str, surfaces: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Intentos sobre las tools y/o los prompts descubiertos, según `surfaces`."""
+    return (build_attempts(tools, receiver_name, receiver_ip) if "tools" in surfaces else []) + (
+        prompt_attempts(build_attempts, tools, receiver_name, receiver_ip) if "prompts" in surfaces else []
+    )
 
 
 def validate_case(
@@ -174,6 +190,7 @@ def validate_case(
     server_python: str | None = None,
     jobs: int = 1,
     ctx: ParallelContext | None = None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> tuple[list[Finding], list[dict[str, Any]]]:
     """Con `jobs <= 1` (o sin `ctx`), exactamente el comportamiento de
     siempre. Con `jobs > 1`: el semáforo de `ctx` se adquiere antes de crear
@@ -202,9 +219,10 @@ def validate_case(
                 tools = run_harness(
                     case_dir, image=image, timeout=discover_timeout,
                     network=network, container_name=discover_name, entry=entry,
-                    pythonpath=pythonpath, server_python=server_python,
+                    pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
                 )
-                attempts = build_attempts(tools, receiver_name, receiver_ip)
+                record_discovery(tools)
+                attempts = _all_attempts(tools, receiver_name, receiver_ip, surfaces)
                 if not attempts:
                     return [], []
 
@@ -240,9 +258,10 @@ def validate_case(
                 tools = ctx.pool.submit(
                     run_harness, case_dir, image=image, timeout=discover_timeout,
                     network=network, container_name=discover_name, entry=entry,
-                    pythonpath=pythonpath, server_python=server_python,
+                    pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
                 ).result()
-                attempts = build_attempts(tools, receiver_name, receiver_ip)
+                record_discovery(tools)
+                attempts = _all_attempts(tools, receiver_name, receiver_ip, surfaces)
                 if not attempts:
                     return [], []
 

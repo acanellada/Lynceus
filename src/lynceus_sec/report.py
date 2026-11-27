@@ -8,6 +8,7 @@ analizado (`tool`, `parameter`, argumentos de reproducción, evidencia).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
 
@@ -109,9 +110,41 @@ def group_findings(findings: list[Finding]) -> list[FindingGroup]:
     return [groups[key] for key in order]
 
 
+def surface_label(surface: str | None, name: Any) -> Any:
+    """`name` tal cual para una tool; `prompt:name` para las demás superficies:
+    así un prompt y una tool con el mismo nombre se distinguen a simple vista."""
+    return f"{surface}:{name}" if surface else name
+
+
 def format_call(call: ReproductionCall) -> str:
     args = ", ".join(f"{name}={value!r}" for name, value in call.arguments.items())
-    return f"{call.tool}({args})"
+    return f"{surface_label(call.surface, call.tool)}({args})"
+
+
+_TRUNCATION_REASONS = {
+    "item_cap": "se alcanzó el tope de elementos",
+    "page_cap": "se alcanzó el tope de páginas",
+    "repeated_cursor": "el servidor repitió un cursor de paginación",
+}
+
+
+def discovery_error_text(item: dict[str, str]) -> str:
+    """Aviso de una superficie pedida cuyo listado falló: no se pudo descubrir
+    nada de ella, así que nada de ella se probó. Sin él parecería limpia."""
+    return (
+        f"No se pudo descubrir {item['surface']} ({item['message']}): "
+        "esa superficie no se probó, el resultado es parcial."
+    )
+
+
+def discovery_warning_text(item: dict[str, str]) -> str:
+    """Aviso de una superficie cuyo listado se cortó. Sin él, un scan parcial
+    parecería limpio: lo que quedó fuera del listado no se probó."""
+    reason = _TRUNCATION_REASONS.get(item["reason"], item["reason"])
+    return (
+        f"Descubrimiento truncado en {item['surface']} ({reason}): hay elementos sin probar, "
+        "el resultado puede ser parcial."
+    )
 
 
 def format_calls(calls: list[ReproductionCall] | None) -> list[str]:

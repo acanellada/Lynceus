@@ -30,6 +30,7 @@ from lynceus_sec.cli_render import (
     render_clean_images,
     render_clean_plan,
     render_clean_result,
+    render_discovery_truncated,
     render_errored_versions,
     render_findings_table,
     render_fs_root,
@@ -43,6 +44,7 @@ from lynceus_sec.cli_render import (
     render_sandbox_status,
     render_summary,
     render_target_image,
+    render_unexpected_real_findings,
     run_with_progress,
 )
 from lynceus_sec.cli_sarif import build_sarif_report
@@ -58,6 +60,7 @@ from lynceus_sec.validator.bench import (
     run_class_benchmark,
     validate_case_for,
 )
+from lynceus_sec.validator.common import DiscoveryLog
 from lynceus_sec.validator.parallel import ParallelContext
 from lynceus_sec.validator.real_manifest import load_real_manifests
 from lynceus_sec.validator.runner import (
@@ -142,11 +145,14 @@ def _call_validate_case(
     image_kwargs: dict[str, str],
     jobs: int = 1,
     ctx: ParallelContext | None = None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ):
     """Mismos argumentos que hoy por clase (path_traversal necesita
     `fs_root`, el resto no); con `jobs <= 1` no se añade `jobs`/`ctx` en
     absoluto, así la llamada es idéntica a la de siempre."""
     extra: dict = {"jobs": jobs, "ctx": ctx} if jobs > 1 and ctx is not None else {}
+    if tuple(surfaces) != DEFAULT_SURFACES:
+        extra["surfaces"] = tuple(surfaces)
     if class_name == "path_traversal":
         return validate_case(target, fs_root=fs_root, entry=entry, pythonpath=pythonpath, **image_kwargs, **extra)
     return validate_case(target, entry=entry, pythonpath=pythonpath, **image_kwargs, **extra)
@@ -248,7 +254,10 @@ def _validate_suite_option(value: str, console) -> str:
     return normalized
 
 
-def _run_real_bench(console, normalized_classes: list[str], *, jobs: int, plain_mode: bool) -> None:
+def _run_real_bench(
+    console, normalized_classes: list[str], *, jobs: int, plain_mode: bool,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
+) -> None:
     """Suite `real` de `lynceus bench`: construye y valida cada versión de
     cada manifiesto de `benchmark/real/` (ver `validator.real_bench`), filtrada
     por `--classes` igual que la suite `current`. Mismo formato de métricas
@@ -263,12 +272,16 @@ def _run_real_bench(console, normalized_classes: list[str], *, jobs: int, plain_
     selected = [manifest for manifest in manifests if manifest.vuln_class.value in normalized_classes]
 
     console.print(f"Ejecutando la suite real ({len(selected)} manifiesto(s) de servidor)...")
-    result = run_with_progress(
-        console, class_name="real", plain=plain_mode,
-        fn=lambda: real_bench.run_real_benchmark(selected, jobs=jobs),
-    )
+    surface_extra: dict = {} if tuple(surfaces) == DEFAULT_SURFACES else {"surfaces": tuple(surfaces)}
+    discovery_log = DiscoveryLog()
+    with discovery_log.active():
+        result = run_with_progress(
+            console, class_name="real", plain=plain_mode,
+            fn=lambda: real_bench.run_real_benchmark(selected, jobs=jobs, **surface_extra),
+        )
 
     render_real_versions_table(console, result.version_results, plain=plain_mode)
+    render_unexpected_real_findings(console, result.version_results, plain=plain_mode)
 
     rows = [
         (
@@ -283,6 +296,9 @@ def _run_real_bench(console, normalized_classes: list[str], *, jobs: int, plain_
         console, by_class=result.inconclusive_by_class, by_case=result.inconclusive_by_case, plain=plain_mode,
     )
     render_errored_versions(console, result.errored, plain=plain_mode)
+    render_discovery_truncated(
+        console, discovery_log.truncations(), plain=plain_mode, errors=discovery_log.errors(),
+    )
 
     if result.errored:
         raise typer.Exit(2)
@@ -312,6 +328,7 @@ def _serialize_capabilities(capabilities_by_class: dict[str, list[dict]]) -> dic
     return {
         class_name: [
             {
+                **({"surface": item["surface"]} if item.get("surface") else {}),
                 "tool": item["tool"],
                 "parameter": item.get("parameter"),
                 "probe": _serialize_capability_confirmation(item["probe"]) if item.get("probe") else None,
@@ -339,6 +356,8 @@ def _build_json_payload(
     capabilities_by_class: dict[str, list[dict]],
     elapsed_seconds: float,
     environment,
+    discovery_truncated: list[dict[str, str]] | None = None,
+    discovery_errors: list[dict[str, str]] | None = None,
 ) -> dict:
     groups = group_findings(findings)
     return {
@@ -375,6 +394,11 @@ def _build_json_payload(
             }
             for g in groups
         ],
+        # Listados que se cortaron (tope o cursor repetido): lo que quedó fuera
+        # no se probó, así que "sin hallazgos" aquí no significa "limpio".
+        "discovery_truncated": discovery_truncated or [],
+        # Superficies pedidas cuyo listado falló (mensaje saneado): no se probaron.
+        "discovery_errors": discovery_errors or [],
         "inconclusive": inconclusive_by_class,
         "positive_controls": positive_controls_by_class,
         "capabilities": _serialize_capabilities(capabilities_by_class),
@@ -446,7 +470,7 @@ def scan(
     normalized_classes = _normalize_classes(classes, console)
     fs_root = _validate_fs_root(fs_root, console)
     image = _validate_target_image(image, console)
-    _validate_surfaces_option(surfaces, console)
+    surfaces_selected = _validate_surfaces_option(surfaces, console)
     jobs = _validate_jobs_option(jobs, console)
     _warn_if_jobs_exceed_cpus(jobs, console)
 
@@ -487,74 +511,80 @@ def scan(
         elif class_name == "command_injection" and rest and rest[0]:
             capabilities_by_class[class_name] = rest[0]
 
-    if jobs <= 1:
-        for class_name in normalized_classes:
-            vuln_class = CLASS_CONFIG[class_name]["vuln_class"]
-            validate_case = validate_case_for(vuln_class)
-            render_sandbox_status(console, class_name=class_name, network=_network_for(class_name), plain=plain_mode)
-            try:
-                result = run_with_progress(
-                    console, class_name=class_name, plain=plain_mode,
-                    fn=lambda validate_case=validate_case, class_name=class_name: _call_validate_case(
-                        class_name, validate_case, target, fs_root=fs_root, entry=entry,
-                        pythonpath=pythonpath, image_kwargs=image_kwargs,
-                    ),
-                )
-            except RunnerError as exc:
-                label = CLASS_LABELS.get(class_name, class_name)
-                console.print(f"Error ejecutando la validación de {label}: {exc}")
-                had_error = True
-                continue
-            _absorb(class_name, result)
-    else:
-        # Un único pool+semáforo compartido por las clases de este `scan`
-        # (nunca uno aparte por clase); cada clase corre en su propio hilo
-        # coordinador. Un RunnerError de una clase se registra y no afecta a
-        # las demás, igual que con --jobs 1; cualquier otra cosa (incluida
-        # una interrupción) mata todo lo que esté en marcha y se propaga.
-        ctx = ParallelContext.create(jobs)
-        console.print(f"Ejecutando {len(normalized_classes)} clase(s) en paralelo (jobs={jobs})...")
-        results_by_class: dict[str, tuple] = {}
-        errors_by_class: dict[str, str] = {}
-
-        def _run_one(class_name: str) -> None:
-            vuln_class = CLASS_CONFIG[class_name]["vuln_class"]
-            validate_case = validate_case_for(vuln_class)
-            try:
-                results_by_class[class_name] = _call_validate_case(
-                    class_name, validate_case, target, fs_root=fs_root, entry=entry,
-                    pythonpath=pythonpath, image_kwargs=image_kwargs, jobs=jobs, ctx=ctx,
-                )
-            except RunnerError as exc:
-                errors_by_class[class_name] = str(exc)
-
-        try:
-            with ThreadPoolExecutor(max_workers=len(normalized_classes)) as drivers:
-                futures = [drivers.submit(_run_one, class_name) for class_name in normalized_classes]
+    discovery_log = DiscoveryLog()
+    with discovery_log.active():
+        if jobs <= 1:
+            for class_name in normalized_classes:
+                vuln_class = CLASS_CONFIG[class_name]["vuln_class"]
+                validate_case = validate_case_for(vuln_class)
+                render_sandbox_status(console, class_name=class_name, network=_network_for(class_name), plain=plain_mode)
                 try:
-                    for future in futures:
-                        future.result()
-                except BaseException:
-                    ctx.active.kill_and_clear()
-                    raise
-        finally:
-            ctx.shutdown()
+                    result = run_with_progress(
+                        console, class_name=class_name, plain=plain_mode,
+                        fn=lambda validate_case=validate_case, class_name=class_name: _call_validate_case(
+                            class_name, validate_case, target, fs_root=fs_root, entry=entry,
+                            pythonpath=pythonpath, image_kwargs=image_kwargs, surfaces=surfaces_selected,
+                        ),
+                    )
+                except RunnerError as exc:
+                    label = CLASS_LABELS.get(class_name, class_name)
+                    console.print(f"Error ejecutando la validación de {label}: {exc}")
+                    had_error = True
+                    continue
+                _absorb(class_name, result)
+        else:
+            # Un único pool+semáforo compartido por las clases de este `scan`
+            # (nunca uno aparte por clase); cada clase corre en su propio hilo
+            # coordinador. Un RunnerError de una clase se registra y no afecta a
+            # las demás, igual que con --jobs 1; cualquier otra cosa (incluida
+            # una interrupción) mata todo lo que esté en marcha y se propaga.
+            ctx = ParallelContext.create(jobs)
+            console.print(f"Ejecutando {len(normalized_classes)} clase(s) en paralelo (jobs={jobs})...")
+            results_by_class: dict[str, tuple] = {}
+            errors_by_class: dict[str, str] = {}
 
-        for class_name in normalized_classes:
-            if class_name in errors_by_class:
-                label = CLASS_LABELS.get(class_name, class_name)
-                console.print(f"Error ejecutando la validación de {label}: {errors_by_class[class_name]}")
-                had_error = True
-                continue
-            _absorb(class_name, results_by_class[class_name])
+            def _run_one(class_name: str) -> None:
+                vuln_class = CLASS_CONFIG[class_name]["vuln_class"]
+                validate_case = validate_case_for(vuln_class)
+                try:
+                    results_by_class[class_name] = _call_validate_case(
+                        class_name, validate_case, target, fs_root=fs_root, entry=entry,
+                        pythonpath=pythonpath, image_kwargs=image_kwargs, jobs=jobs, ctx=ctx,
+                        surfaces=surfaces_selected,
+                    )
+                except RunnerError as exc:
+                    errors_by_class[class_name] = str(exc)
+
+            try:
+                with ThreadPoolExecutor(max_workers=len(normalized_classes)) as drivers:
+                    futures = [drivers.submit(_run_one, class_name) for class_name in normalized_classes]
+                    try:
+                        for future in futures:
+                            future.result()
+                    except BaseException:
+                        ctx.active.kill_and_clear()
+                        raise
+            finally:
+                ctx.shutdown()
+
+            for class_name in normalized_classes:
+                if class_name in errors_by_class:
+                    label = CLASS_LABELS.get(class_name, class_name)
+                    console.print(f"Error ejecutando la validación de {label}: {errors_by_class[class_name]}")
+                    had_error = True
+                    continue
+                _absorb(class_name, results_by_class[class_name])
 
     elapsed = time.monotonic() - start
 
     if had_error:
         raise typer.Exit(2)
 
+    discovery_truncated = discovery_log.truncations()
+    discovery_errors = discovery_log.errors()
     render_findings_table(console, all_findings, plain=plain_mode)
     render_inconclusive(console, inconclusive_by_class, plain=plain_mode)
+    render_discovery_truncated(console, discovery_truncated, plain=plain_mode, errors=discovery_errors)
     render_capabilities(console, capabilities_by_class, plain=plain_mode)
     render_positive_controls(console, positive_controls_by_class, plain=plain_mode)
 
@@ -576,6 +606,7 @@ def scan(
             target=str(target), classes=normalized_classes, fs_root=fs_root, findings=all_findings,
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
+            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors,
         )
         json_path.write_text(jsonlib.dumps(payload, indent=2, ensure_ascii=False))
 
@@ -584,6 +615,7 @@ def scan(
             target=str(target), classes=normalized_classes, fs_root=fs_root, findings=all_findings,
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
+            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors,
         )
         report_path.write_text(html_text)
 
@@ -593,6 +625,7 @@ def scan(
             findings=all_findings,
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
+            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors,
         )
         sarif_path.write_text(jsonlib.dumps(sarif_payload, indent=2, ensure_ascii=False))
 
@@ -721,13 +754,16 @@ def bench(
 
     normalized_classes = _normalize_classes(classes, console)
     suite = _validate_suite_option(suite, console)
-    _validate_surfaces_option(surfaces, console)
+    surfaces_selected = _validate_surfaces_option(surfaces, console)
     jobs = _validate_jobs_option(jobs, console)
     _warn_if_jobs_exceed_cpus(jobs, console)
 
     if suite == "real":
-        _run_real_bench(console, normalized_classes, jobs=jobs, plain_mode=plain_mode)
+        _run_real_bench(console, normalized_classes, jobs=jobs, plain_mode=plain_mode, surfaces=surfaces_selected)
         return
+
+    # Con las superficies por defecto las llamadas son idénticas a las de siempre.
+    surface_extra: dict = {} if surfaces_selected == DEFAULT_SURFACES else {"surfaces": surfaces_selected}
 
     combined_findings: list[Finding] = []
     combined_labels: dict[str, list[Label]] = {}
@@ -736,58 +772,60 @@ def bench(
     inconclusive_by_case: dict[str, int] = {}
     fn_with_inconclusive: dict[str, int] = {}
 
-    if jobs <= 1:
-        for class_name in normalized_classes:
-            render_sandbox_status(console, class_name=class_name, network=_network_for(class_name), plain=plain_mode)
-            result = run_with_progress(
-                console, class_name=class_name, plain=plain_mode,
-                fn=lambda class_name=class_name: run_class_benchmark(class_name),
-            )
-            combined_findings.extend(result.all_findings)
-            combined_labels.update(result.labels)
-            class_label = CLASS_LABELS.get(class_name, class_name)
-            rows.append((class_label, result.metrics.by_class[result.vuln_class]))
-            fn_with_inconclusive[class_label] = result.missed_due_to_inconclusive
-            if result.inconclusive_by_case:
-                inconclusive_by_class[class_name] = sum(len(v) for v in result.inconclusive_by_case.values())
-                for case_id, items in result.inconclusive_by_case.items():
-                    inconclusive_by_case[case_id] = len(items)
-    else:
-        # Un único pool+semáforo compartido por las clases de este `bench`
-        # (nunca uno aparte por clase); cada clase corre en su propio hilo
-        # coordinador. `run_class_benchmark` nunca deja escapar un
-        # RunnerError (lo registra por caso, igual que con --jobs 1); lo que
-        # sí escapa (p.ej. una interrupción) mata todo lo que esté en
-        # marcha y se propaga.
-        ctx = ParallelContext.create(jobs)
-        console.print(f"Ejecutando {len(normalized_classes)} clase(s) en paralelo (jobs={jobs})...")
-        results_by_class: dict[str, object] = {}
-        try:
-            with ThreadPoolExecutor(max_workers=len(normalized_classes)) as drivers:
-                futures = {
-                    class_name: drivers.submit(run_class_benchmark, class_name, jobs=jobs, ctx=ctx)
-                    for class_name in normalized_classes
-                }
-                try:
-                    for class_name in normalized_classes:
-                        results_by_class[class_name] = futures[class_name].result()
-                except BaseException:
-                    ctx.active.kill_and_clear()
-                    raise
-        finally:
-            ctx.shutdown()
+    discovery_log = DiscoveryLog()
+    with discovery_log.active():
+        if jobs <= 1:
+            for class_name in normalized_classes:
+                render_sandbox_status(console, class_name=class_name, network=_network_for(class_name), plain=plain_mode)
+                result = run_with_progress(
+                    console, class_name=class_name, plain=plain_mode,
+                    fn=lambda class_name=class_name: run_class_benchmark(class_name, **surface_extra),
+                )
+                combined_findings.extend(result.all_findings)
+                combined_labels.update(result.labels)
+                class_label = CLASS_LABELS.get(class_name, class_name)
+                rows.append((class_label, result.metrics.by_class[result.vuln_class]))
+                fn_with_inconclusive[class_label] = result.missed_due_to_inconclusive
+                if result.inconclusive_by_case:
+                    inconclusive_by_class[class_name] = sum(len(v) for v in result.inconclusive_by_case.values())
+                    for case_id, items in result.inconclusive_by_case.items():
+                        inconclusive_by_case[case_id] = len(items)
+        else:
+            # Un único pool+semáforo compartido por las clases de este `bench`
+            # (nunca uno aparte por clase); cada clase corre en su propio hilo
+            # coordinador. `run_class_benchmark` nunca deja escapar un
+            # RunnerError (lo registra por caso, igual que con --jobs 1); lo que
+            # sí escapa (p.ej. una interrupción) mata todo lo que esté en
+            # marcha y se propaga.
+            ctx = ParallelContext.create(jobs)
+            console.print(f"Ejecutando {len(normalized_classes)} clase(s) en paralelo (jobs={jobs})...")
+            results_by_class: dict[str, object] = {}
+            try:
+                with ThreadPoolExecutor(max_workers=len(normalized_classes)) as drivers:
+                    futures = {
+                        class_name: drivers.submit(run_class_benchmark, class_name, jobs=jobs, ctx=ctx, **surface_extra)
+                        for class_name in normalized_classes
+                    }
+                    try:
+                        for class_name in normalized_classes:
+                            results_by_class[class_name] = futures[class_name].result()
+                    except BaseException:
+                        ctx.active.kill_and_clear()
+                        raise
+            finally:
+                ctx.shutdown()
 
-        for class_name in normalized_classes:
-            result = results_by_class[class_name]
-            combined_findings.extend(result.all_findings)
-            combined_labels.update(result.labels)
-            class_label = CLASS_LABELS.get(class_name, class_name)
-            rows.append((class_label, result.metrics.by_class[result.vuln_class]))
-            fn_with_inconclusive[class_label] = result.missed_due_to_inconclusive
-            if result.inconclusive_by_case:
-                inconclusive_by_class[class_name] = sum(len(v) for v in result.inconclusive_by_case.values())
-                for case_id, items in result.inconclusive_by_case.items():
-                    inconclusive_by_case[case_id] = len(items)
+            for class_name in normalized_classes:
+                result = results_by_class[class_name]
+                combined_findings.extend(result.all_findings)
+                combined_labels.update(result.labels)
+                class_label = CLASS_LABELS.get(class_name, class_name)
+                rows.append((class_label, result.metrics.by_class[result.vuln_class]))
+                fn_with_inconclusive[class_label] = result.missed_due_to_inconclusive
+                if result.inconclusive_by_case:
+                    inconclusive_by_class[class_name] = sum(len(v) for v in result.inconclusive_by_case.values())
+                    for case_id, items in result.inconclusive_by_case.items():
+                        inconclusive_by_case[case_id] = len(items)
 
     global_metrics = compute_metrics(combined_findings, combined_labels)
     rows.append(("Global", global_metrics))
@@ -795,6 +833,9 @@ def bench(
     render_metrics_table(console, rows, plain=plain_mode, fn_with_inconclusive=fn_with_inconclusive)
     render_inconclusive_counts(
         console, by_class=inconclusive_by_class, by_case=inconclusive_by_case, plain=plain_mode,
+    )
+    render_discovery_truncated(
+        console, discovery_log.truncations(), plain=plain_mode, errors=discovery_log.errors(),
     )
 
 

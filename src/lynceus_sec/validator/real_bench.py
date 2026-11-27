@@ -22,10 +22,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from lynceus_sec.core.metrics import ClassMetrics, Metrics, _ratio
-from lynceus_sec.core.model import VulnClass
+from lynceus_sec.core.model import Finding, VulnClass
+from lynceus_sec.core.surfaces import enabled_finding_surfaces
 from lynceus_sec.validator import build as build_mod
 from lynceus_sec.validator import real_source
 from lynceus_sec.validator.bench import validate_case_for
+from lynceus_sec.validator.common import DEFAULT_SURFACES
 from lynceus_sec.validator.parallel import ParallelContext
 from lynceus_sec.validator.real_manifest import RealManifest, RealVersion
 from lynceus_sec.validator.runner import DEFAULT_FS_ROOT, TARGET_PYTHON, RunnerError
@@ -37,8 +39,10 @@ class RealVersionResult:
     cve: str | None
     vuln_class: VulnClass
     label: str
-    expected: list[tuple[str, str]]
-    found: list[tuple[str, str]] = field(default_factory=list)
+    expected: list[tuple[str, ...]]
+    # `(tool, parameter)`; `(tool, parameter, surface)` si el hallazgo no es de una tool.
+    found: list[tuple[str, ...]] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
     inconclusive: list[dict] = field(default_factory=list)
     image_tag: str | None = None
     error: str | None = None
@@ -64,8 +68,16 @@ OnCaseStart = Callable[[str], None]
 OnCaseDone = Callable[[RealVersionResult], None]
 
 
+def finding_key(finding: Finding) -> tuple[str, ...]:
+    """`(tool, parameter)` como siempre para una tool; con la superficie al
+    final si es otra: un prompt y una tool con el mismo nombre y parámetro no
+    deben fundirse en un solo hallazgo."""
+    key = (finding.tool, finding.parameter)
+    return key if finding.surface is None else (*key, finding.surface)
+
+
 def compare_expected(
-    expected: list[tuple[str, str]], found: list[tuple[str, str]]
+    expected: list[tuple[str, ...]], found: list[tuple[str, ...]]
 ) -> tuple[int, int, int]:
     """TP/FP/FN por coincidencia exacta de `(tool, parameter)`, deduplicando
     ambas listas antes de comparar (mismo criterio que `core.metrics`, pero
@@ -86,8 +98,13 @@ def _run_one_version(
     jobs: int,
     ctx: ParallelContext | None,
     cache_root: Path | None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> RealVersionResult:
-    expected = [(item.tool, item.parameter) for item in version.expected]
+    # Un hallazgo esperado de una superficie que no se está atacando (p.ej. un
+    # prompt sin `--surfaces prompts`) no se puede echar en falta: igual que los
+    # casos de prompts del benchmark propio, solo cuenta con la superficie activa.
+    enabled = enabled_finding_surfaces(surfaces)
+    expected = [item.key for item in version.expected if item.surface in enabled]
     result = RealVersionResult(
         manifest_id=manifest.id, cve=manifest.cve, vuln_class=manifest.vuln_class,
         label=version.label, expected=expected,
@@ -116,9 +133,12 @@ def _run_one_version(
         if jobs > 1 and ctx is not None:
             kwargs["jobs"] = jobs
             kwargs["ctx"] = ctx
+        if tuple(surfaces) != DEFAULT_SURFACES:
+            kwargs["surfaces"] = tuple(surfaces)
 
         findings, inconclusive, *_rest = validate_case(target_dir, **kwargs)
-        result.found = [(finding.tool, finding.parameter) for finding in findings]
+        result.found = [finding_key(finding) for finding in findings]
+        result.findings = list(findings)
         result.inconclusive = inconclusive
     except (real_source.RealSourceError, build_mod.BuildError, RunnerError) as exc:
         # Un error de entorno (clonado, build o scan) no dice nada sobre si
@@ -138,13 +158,15 @@ def _run_versions_sequentially(
     on_case_start: OnCaseStart | None,
     on_case_done: OnCaseDone | None,
     cache_root: Path | None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> list[RealVersionResult]:
+    extra = {} if tuple(surfaces) == DEFAULT_SURFACES else {"surfaces": tuple(surfaces)}
     results: list[RealVersionResult] = []
     for manifest, version in units:
         case_id = f"{manifest.id}:{version.label}"
         if on_case_start is not None:
             on_case_start(case_id)
-        result = _run_one_version(manifest, version, jobs=1, ctx=None, cache_root=cache_root)
+        result = _run_one_version(manifest, version, jobs=1, ctx=None, cache_root=cache_root, **extra)
         results.append(result)
         if on_case_done is not None:
             on_case_done(result)
@@ -158,7 +180,9 @@ def _run_versions_in_parallel(
     jobs: int,
     ctx: ParallelContext,
     cache_root: Path | None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> list[RealVersionResult]:
+    extra = {} if tuple(surfaces) == DEFAULT_SURFACES else {"surfaces": tuple(surfaces)}
     results_by_id: dict[str, RealVersionResult] = {}
     lock = threading.Lock()
 
@@ -167,7 +191,7 @@ def _run_versions_in_parallel(
         with lock:
             if on_case_start is not None:
                 on_case_start(case_id)
-        result = _run_one_version(manifest, version, jobs=jobs, ctx=ctx, cache_root=cache_root)
+        result = _run_one_version(manifest, version, jobs=jobs, ctx=ctx, cache_root=cache_root, **extra)
         with lock:
             results_by_id[case_id] = result
             if on_case_done is not None:
@@ -238,15 +262,18 @@ def run_real_benchmark(
     on_case_done: OnCaseDone | None = None,
     jobs: int = 1,
     cache_root: Path | None = None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> RealBenchResult:
     units = [(manifest, version) for manifest in manifests for version in manifest.versions]
 
     if jobs <= 1:
-        version_results = _run_versions_sequentially(units, on_case_start, on_case_done, cache_root)
+        version_results = _run_versions_sequentially(units, on_case_start, on_case_done, cache_root, surfaces)
     else:
         ctx = ParallelContext.create(jobs)
         try:
-            version_results = _run_versions_in_parallel(units, on_case_start, on_case_done, jobs, ctx, cache_root)
+            version_results = _run_versions_in_parallel(
+                units, on_case_start, on_case_done, jobs, ctx, cache_root, surfaces,
+            )
         finally:
             ctx.shutdown()
 

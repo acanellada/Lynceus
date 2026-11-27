@@ -67,6 +67,7 @@ from typing import Any
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.shared.exceptions import McpError
 
 _ENV_ERROR_MARKERS = (
     "filenotfounderror",
@@ -169,6 +170,39 @@ def _content_text(result: Any) -> str:
     return " ".join(part for part in parts if part)
 
 
+def _prompt_text(result: Any) -> str:
+    """Texto de un GetPromptResult: la descripción y el texto de cada mensaje
+    (contenido de texto o recurso embebido). Es todo lo que el oráculo de
+    lectura puede ver de un prompt."""
+    parts = [getattr(result, "description", None)]
+    for message in getattr(result, "messages", []) or []:
+        content = getattr(message, "content", None)
+        parts.append(getattr(content, "text", None))
+        parts.append(getattr(getattr(content, "resource", None), "text", None))
+    return " ".join(part for part in parts if part)
+
+
+async def _invoke(session: ClientSession, call: dict[str, Any]) -> tuple[bool, str]:
+    """Una llamada a la superficie indicada (`tool` por defecto, o `prompt`).
+
+    Un `McpError` de `get_prompt` (prompt desconocido, argumentos inválidos,
+    excepción del manejador devuelta como error JSON-RPC) es el equivalente
+    del `isError` de una tool: se devuelve como error con su texto y se
+    clasifica igual que allí (`_classify_attempt`): `not_confirmed` salvo que
+    el texto lleve un marcador de entorno del intento (`environment_markers`,
+    o los de por defecto en cmdi), que lo hace inconcluso. Un timeout o un
+    error de transporte (otras excepciones, que se propagan) también lo hacen
+    inconcluso."""
+    if call.get("surface") == "prompt":
+        try:
+            result = await session.get_prompt(call["tool"], call["arguments"])
+        except McpError as exc:
+            return True, f"McpError: {exc}"
+        return False, _prompt_text(result)
+    result = await session.call_tool(call["tool"], call["arguments"])
+    return result.isError, _content_text(result)
+
+
 def _looks_like_environment_error(text: str, markers: tuple[str, ...] = _ENV_ERROR_MARKERS) -> bool:
     """Heurística por texto, no por tipo de excepción: ver limitación en la documentación."""
     lowered = text.lower()
@@ -249,10 +283,11 @@ _MAX_LIST_ITEMS = 500
 _ALL_SURFACES = ("tools", "prompts", "resources")
 
 
-async def _list_all(fetch: Callable[[str | None], Any], attribute: str) -> tuple[list[Any], bool]:
+async def _list_all(fetch: Callable[[str | None], Any], attribute: str) -> tuple[list[Any], str | None]:
     """Recorre las páginas de un `*/list` siguiendo `nextCursor`. Devuelve los
-    elementos (como mucho `_MAX_LIST_ITEMS`) y si la lista quedó truncada por
-    los topes o por un cursor repetido."""
+    elementos (como mucho `_MAX_LIST_ITEMS`) y el motivo de truncado, o None si
+    la lista llegó entera: `item_cap` (tope de elementos), `page_cap` (tope de
+    páginas) o `repeated_cursor` (el servidor repitió un cursor)."""
     items: list[Any] = []
     cursor: str | None = None
     seen_cursors: set[str] = set()
@@ -261,11 +296,13 @@ async def _list_all(fetch: Callable[[str | None], Any], attribute: str) -> tuple
         items.extend(getattr(result, attribute))
         cursor = result.nextCursor
         if not cursor:
-            return items[:_MAX_LIST_ITEMS], len(items) > _MAX_LIST_ITEMS
-        if cursor in seen_cursors or len(items) >= _MAX_LIST_ITEMS:
-            return items[:_MAX_LIST_ITEMS], True
+            return items[:_MAX_LIST_ITEMS], ("item_cap" if len(items) > _MAX_LIST_ITEMS else None)
+        if cursor in seen_cursors:
+            return items[:_MAX_LIST_ITEMS], "repeated_cursor"
+        if len(items) >= _MAX_LIST_ITEMS:
+            return items[:_MAX_LIST_ITEMS], "item_cap"
         seen_cursors.add(cursor)
-    return items[:_MAX_LIST_ITEMS], True
+    return items[:_MAX_LIST_ITEMS], "page_cap"
 
 
 async def _list_surfaces(server_path: str, interpreter: str, surfaces: tuple[str, ...] = ("tools",)) -> dict[str, Any]:
@@ -279,20 +316,20 @@ async def _list_surfaces(server_path: str, interpreter: str, surfaces: tuple[str
     analizado: no confiables."""
     params = StdioServerParameters(command=interpreter, args=[server_path], env=_server_env())
     payload: dict[str, Any] = {}
-    truncated: list[str] = []
+    truncated: dict[str, str] = {}
     errors: dict[str, str] = {}
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         capabilities = session.get_server_capabilities()
 
-        tools, tools_truncated = await _list_all(session.list_tools, "tools")
+        tools, tools_reason = await _list_all(session.list_tools, "tools")
         payload["tools"] = [{"name": tool.name, "input_schema": tool.inputSchema} for tool in tools]
-        if tools_truncated:
-            truncated.append("tools")
+        if tools_reason:
+            truncated["tools"] = tools_reason
 
         if "prompts" in surfaces and capabilities is not None and capabilities.prompts is not None:
             try:
-                prompts, was_truncated = await _list_all(session.list_prompts, "prompts")
+                prompts, reason = await _list_all(session.list_prompts, "prompts")
                 payload["prompts"] = [
                     {
                         "name": prompt.name,
@@ -303,26 +340,26 @@ async def _list_surfaces(server_path: str, interpreter: str, surfaces: tuple[str
                     }
                     for prompt in prompts
                 ]
-                if was_truncated:
-                    truncated.append("prompts")
+                if reason:
+                    truncated["prompts"] = reason
             except Exception as exc:  # noqa: BLE001 - un fallo aquí no debe perder las tools
                 errors["prompts"] = _describe(exc)
 
         if "resources" in surfaces and capabilities is not None and capabilities.resources is not None:
             try:
-                resources, was_truncated = await _list_all(session.list_resources, "resources")
+                resources, reason = await _list_all(session.list_resources, "resources")
                 payload["resources"] = [{"uri": str(resource.uri), "name": resource.name} for resource in resources]
-                if was_truncated:
-                    truncated.append("resources")
+                if reason:
+                    truncated["resources"] = reason
             except Exception as exc:  # noqa: BLE001
                 errors["resources"] = _describe(exc)
             try:
-                templates, was_truncated = await _list_all(session.list_resource_templates, "resourceTemplates")
+                templates, reason = await _list_all(session.list_resource_templates, "resourceTemplates")
                 payload["resource_templates"] = [
                     {"uri_template": template.uriTemplate, "name": template.name} for template in templates
                 ]
-                if was_truncated:
-                    truncated.append("resource_templates")
+                if reason:
+                    truncated["resource_templates"] = reason
             except Exception as exc:  # noqa: BLE001
                 errors["resource_templates"] = _describe(exc)
 
@@ -355,15 +392,13 @@ async def _call_once(server_path: str, attempt: dict[str, Any], interpreter: str
         await session.initialize()
         calls = attempt.get("calls")
         if calls is None:
-            result = await session.call_tool(attempt["tool"], attempt["arguments"])
-            return result.isError, _content_text(result)
+            return await _invoke(session, attempt)
 
         is_error = False
         texts: list[str] = []
         for call in calls:
-            result = await session.call_tool(call["tool"], call["arguments"])
-            is_error = is_error or result.isError
-            text = _content_text(result)
+            call_is_error, text = await _invoke(session, call)
+            is_error = is_error or call_is_error
             if text:
                 texts.append(text)
         return is_error, " ".join(texts)

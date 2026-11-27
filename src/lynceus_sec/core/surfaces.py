@@ -12,7 +12,15 @@ DEFAULT_SURFACES = ("tools",)
 
 # Superficies con ataque implementado. Pedir otra es un error claro, no un
 # no-op silencioso. Crece fase a fase.
-IMPLEMENTED_SURFACES = ("tools",)
+IMPLEMENTED_SURFACES = ("tools", "prompts")
+
+
+# `--surfaces` (tools/prompts/resources) -> el valor de `surface` de los hallazgos (None = tool).
+SURFACE_OF_OPTION = {"tools": None, "prompts": "prompt", "resources": "resource"}
+
+
+def enabled_finding_surfaces(surfaces: tuple[str, ...]) -> frozenset[str | None]:
+    return frozenset(SURFACE_OF_OPTION[surface] for surface in surfaces)
 
 
 class SurfacesError(ValueError):

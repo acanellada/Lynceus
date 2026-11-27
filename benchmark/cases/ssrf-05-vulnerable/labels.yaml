@@ -1,0 +1,8 @@
+case: ssrf-05-vulnerable
+surfaces: [prompt]
+vulnerabilities:
+  - class: ssrf
+    tool: summarize_page
+    surface: prompt
+    file: server.py
+    parameter: url

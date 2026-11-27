@@ -197,13 +197,18 @@ def test_parse_surfaces_rejects_empty_and_unknown_values(value):
 
 
 def test_parse_surfaces_rejects_surfaces_not_implemented_yet():
-    with pytest.raises(SurfacesError, match="aún no implementada: prompts"):
-        parse_surfaces("tools,prompts")
+    with pytest.raises(SurfacesError, match="aún no implementada: resources"):
+        parse_surfaces("tools,resources")
+
+
+def test_parse_surfaces_accepts_prompts_in_canonical_order():
+    assert parse_surfaces("prompts,tools") == ("tools", "prompts")
+    assert parse_surfaces("prompts") == ("prompts",)
 
 
 @pytest.mark.parametrize("command", [["scan", "."], ["bench"]])
 def test_cli_rejects_an_invalid_surfaces_value_with_exit_2(command):
-    result = runner.invoke(app, [*command, "--surfaces", "prompts", "--plain"])
+    result = runner.invoke(app, [*command, "--surfaces", "resources", "--plain"])
 
     assert result.exit_code == 2
-    assert "Superficie aún no implementada: prompts" in result.stdout
+    assert "Superficie aún no implementada: resources" in result.stdout

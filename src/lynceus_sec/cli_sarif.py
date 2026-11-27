@@ -16,7 +16,13 @@ from pathlib import Path
 
 from lynceus_sec.cli_env import EnvironmentInfo
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
-from lynceus_sec.report import CAPABILITY_EXPLANATION, CLASS_LABELS, group_findings
+from lynceus_sec.report import (
+    CAPABILITY_EXPLANATION,
+    CLASS_LABELS,
+    discovery_error_text,
+    discovery_warning_text,
+    group_findings,
+)
 from lynceus_sec.validator.runner import DEFAULT_ENTRY
 
 SARIF_VERSION = "2.1.0"
@@ -214,6 +220,9 @@ def _logical_locations(tool: str, parameter: str | None, surface: str | None = N
     return locations
 
 
+DISCOVERY_TRUNCATED_NOTIFICATION_ID = "lynceus/discovery-truncated"
+DISCOVERY_ERROR_NOTIFICATION_ID = "lynceus/discovery-error"
+
 _SURFACE_NOUN = {None: "la herramienta", "prompt": "el prompt", "resource": "el resource"}
 
 
@@ -270,13 +279,14 @@ def _serialize_capability_confirmation(confirmation: dict) -> dict:
 def _capability_result(class_name: str, item: dict, target: str, entry: str, sarif_root: str | None, case: str) -> dict:
     tool = item.get("tool")
     parameter = item.get("parameter")
+    surface = item.get("surface")
     class_label = CLASS_LABELS.get(class_name, class_name)
-    message = f"Capacidad de ejecución ({class_label}) en la herramienta '{tool}'"
+    message = f"Capacidad de ejecución ({class_label}) en {_SURFACE_NOUN[surface]} '{tool}'"
     if parameter is not None:
         message += f", parámetro '{parameter}'"
 
     location = _artifact_location(target, entry, sarif_root)
-    location["locations"][0]["logicalLocations"] = _logical_locations(tool, parameter)
+    location["locations"][0]["logicalLocations"] = _logical_locations(tool, parameter, surface)
 
     probe = item.get("probe")
     return {
@@ -284,8 +294,9 @@ def _capability_result(class_name: str, item: dict, target: str, entry: str, sar
         "level": "note",
         "message": {"text": message},
         **location,
-        "partialFingerprints": _fingerprint(case, tool, parameter, class_name),
+        "partialFingerprints": _fingerprint(case, tool, parameter, class_name, surface),
         "properties": {
+            **({"surface": surface} if surface else {}),
             "tool": tool,
             "parameter": parameter,
             "probe": _serialize_capability_confirmation(probe) if probe else None,
@@ -312,6 +323,8 @@ def build_sarif_report(
     capabilities_by_class: dict[str, list[dict]],
     elapsed_seconds: float,
     environment: EnvironmentInfo,
+    discovery_truncated: list[dict[str, str]] | None = None,
+    discovery_errors: list[dict[str, str]] | None = None,
 ) -> dict:
     """`inconclusive_by_class` y `positive_controls_by_class` no generan
     `result`: un intento inconcluso no es un hallazgo ni una capacidad.
@@ -341,6 +354,26 @@ def build_sarif_report(
         "automationDetails": {"id": target},
         "results": results,
     }
+    notifications = [
+        {
+            "level": "warning",
+            "message": {"text": discovery_warning_text(item)},
+            "descriptor": {"id": DISCOVERY_TRUNCATED_NOTIFICATION_ID},
+            "properties": {"surface": item["surface"], "reason": item["reason"]},
+        }
+        for item in discovery_truncated or []
+    ] + [
+        {
+            "level": "warning",
+            "message": {"text": discovery_error_text(item)},
+            "descriptor": {"id": DISCOVERY_ERROR_NOTIFICATION_ID},
+            "properties": {"surface": item["surface"], "message": item["message"]},
+        }
+        for item in discovery_errors or []
+    ]
+    if notifications:
+        # Sin esto un scan parcial parecería limpio en code scanning.
+        run["invocations"] = [{"executionSuccessful": True, "toolExecutionNotifications": notifications}]
 
     return {
         "$schema": SARIF_SCHEMA_URI,

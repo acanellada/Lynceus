@@ -310,12 +310,29 @@ def check_network_isolation(network: str, *, image: str = DEFAULT_IMAGE, timeout
         raise RunnerError(f"La red interna no está aislada (o el resultado es ambiguo), se aborta: {detail}")
 
 
-def parse_harness_output(payload: dict[str, Any]) -> list[dict[str, Any]]:
+class DiscoveredTools(list):
+    """Las tools descubiertas (una lista, igual que siempre) más el resto de
+    lo que el harness vio en la misma sesión: `prompts`, `resources`,
+    `resource_templates` (solo si se pidieron y el servidor los declara),
+    `truncated` (superficie -> motivo, si un listado se cortó) y `errors`.
+    Sigue comparándose y recorriéndose como la lista de tools."""
+
+    def __init__(self, tools: list[dict[str, Any]], payload: dict[str, Any] | None = None) -> None:
+        super().__init__(tools)
+        payload = payload or {}
+        self.prompts: list[dict[str, Any]] = payload.get("prompts", [])
+        self.resources: list[dict[str, Any]] = payload.get("resources", [])
+        self.resource_templates: list[dict[str, Any]] = payload.get("resource_templates", [])
+        self.truncated: dict[str, str] = payload.get("truncated", {})
+        self.errors: dict[str, str] = payload.get("errors", {})
+
+
+def parse_harness_output(payload: dict[str, Any]) -> DiscoveredTools:
     if "error" in payload:
         raise RunnerError(f"El harness reportó un error: {payload['error']}")
     if "tools" not in payload:
         raise RunnerError(f"JSON del harness sin clave 'tools': {payload!r}")
-    return payload["tools"]
+    return DiscoveredTools(payload["tools"], payload)
 
 
 def _check_docker_and_image(image: str) -> None:
@@ -405,11 +422,15 @@ def run_harness(
     pythonpath: list[str] | None = None,
     server_python: str | None = None,
     container_name: str | None = None,
-) -> list[dict[str, Any]]:
+    surfaces: tuple[str, ...] = ("tools",),
+) -> DiscoveredTools:
+    """Con las superficies por defecto el comando del harness es idéntico al
+    de siempre (sin `--surfaces`)."""
     _check_docker_and_image(image)
     container_name, cmd = build_docker_command(
         case_dir, image=image, timeout=timeout, network=network, fs_root=fs_root,
         entry=entry, pythonpath=pythonpath, server_python=server_python, container_name=container_name,
+        extra_harness_args=None if surfaces == ("tools",) else ["--surfaces", ",".join(surfaces)],
     )
     payload = _execute(case_dir, cmd, container_name, wall_clock_timeout=timeout + 10)
     return parse_harness_output(payload)

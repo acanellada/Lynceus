@@ -1,0 +1,4 @@
+case: ssrf-05-fixed
+surfaces: [prompt]
+vulnerabilities: []
+notes: "Mismo prompt que ssrf-05-vulnerable, con lista de hosts permitidos; asume hosts de confianza y urlopen sigue redirecciones."

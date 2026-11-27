@@ -1,0 +1,4 @@
+case: cmdi-05-fixed
+surfaces: [prompt]
+vulnerabilities: []
+notes: "Mismo prompt que cmdi-05-vulnerable, con el host validado y sin shell."

@@ -26,10 +26,13 @@ from lynceus_sec.report import (
     SSRF_RECEIVER_NOTE,
     FindingGroup,
     count_phrase,
+    discovery_error_text,
+    discovery_warning_text,
     format_reproduction,
     group_findings,
     positive_control_summary_phrase,
     summarize_positive_controls,
+    surface_label,
 )
 
 _CSP = "default-src 'none'; style-src 'unsafe-inline'"
@@ -102,6 +105,7 @@ th { color: var(--gold); font-weight: 600; }
 code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
 .badge { padding: 0.15rem 0.5rem; border-radius: 6px; font-weight: 600; font-size: 0.85em; }
 .badge-confirmed { background: var(--red); color: #fff; }
+.warning { border: 2px solid var(--yellow); background: var(--bg-panel); padding: 8px 14px; margin: 12px 0; }
 .badge-inconclusive { background: var(--yellow); color: #231a00; }
 .badge-none { background: var(--green); color: #fff; }
 .summary {
@@ -153,7 +157,7 @@ def _findings_rows(findings: list[Finding]) -> str:
         rows.append(
             "<tr>"
             f"<td>{html.escape(severity_label)}</td>"
-            f"<td class=\"mono\">{html.escape(group.tool)}</td>"
+            f"<td class=\"mono\">{html.escape(surface_label(group.surface, group.tool))}</td>"
             f"<td class=\"mono\">{html.escape(group.parameter or '')}</td>"
             f"<td>{html.escape(class_label)}</td>"
             f"<td>{_confirmations_list(group)}</td>"
@@ -172,7 +176,7 @@ def _inconclusive_rows(inconclusive_by_class: dict[str, list[dict]]) -> str:
         rows.append(
             "<tr>"
             f"<td>{html.escape(CLASS_LABELS.get(class_name, class_name))}</td>"
-            f"<td class=\"mono\">{html.escape(str(item.get('tool', '')))}</td>"
+            f"<td class=\"mono\">{html.escape(str(surface_label(item.get('surface'), item.get('tool', ''))))}</td>"
             f"<td class=\"mono\">{html.escape(str(item.get('parameter', '')))}</td>"
             f"<td>{html.escape(str(item.get('technique', '')))}</td>"
             f"<td>{html.escape(detail)}</td>"
@@ -193,7 +197,7 @@ def _positive_control_rows(confirmed_items: list[tuple[str, dict]]) -> str:
         rows.append(
             "<tr>"
             f"<td>{html.escape(CLASS_LABELS.get(class_name, class_name))}</td>"
-            f"<td class=\"mono\">{html.escape(str(item.get('tool', '')))}</td>"
+            f"<td class=\"mono\">{html.escape(str(surface_label(item.get('surface'), item.get('tool', ''))))}</td>"
             f"<td class=\"mono\">{html.escape(str(item.get('parameter', '')))}</td>"
             "</tr>"
         )
@@ -233,7 +237,7 @@ def _capabilities_rows(capabilities_by_class: dict[str, list[dict]]) -> str:
         rows.append(
             "<tr>"
             f"<td>{html.escape(CLASS_LABELS.get(class_name, class_name))}</td>"
-            f"<td class=\"mono\">{html.escape(str(item.get('tool', '')))}</td>"
+            f"<td class=\"mono\">{html.escape(str(surface_label(item.get('surface'), item.get('tool', ''))))}</td>"
             f"<td class=\"mono\">{html.escape(str(item.get('parameter', '')))}</td>"
             f"<td>{_capability_confirmations_list(item)}</td>"
             "</tr>"
@@ -272,6 +276,8 @@ def build_html_report(
     capabilities_by_class: dict[str, list[dict]],
     elapsed_seconds: float,
     environment: EnvironmentInfo,
+    discovery_truncated: list[dict[str, str]] | None = None,
+    discovery_errors: list[dict[str, str]] | None = None,
 ) -> str:
     vulnerabilities_confirmed = len(group_findings(findings))
     techniques_confirmed = len(findings)
@@ -285,6 +291,12 @@ def build_html_report(
 
     pc_confirmed_count, pc_total, pc_confirmed_items = summarize_positive_controls(positive_controls_by_class)
     positive_control_phrase = positive_control_summary_phrase(pc_confirmed_count, pc_total)
+
+    discovery_block = "".join(
+        f'<section class="warning"><p>⚠️ <strong>Escaneo parcial.</strong> {html.escape(text)}</p></section>'
+        for text in [discovery_warning_text(item) for item in discovery_truncated or []]
+        + [discovery_error_text(item) for item in discovery_errors or []]
+    )
 
     return f"""<!doctype html>
 <html lang="es">
@@ -311,6 +323,8 @@ def build_html_report(
        &middot; Tiempo total: <strong>{elapsed_seconds:.1f}s</strong></p>
     <p class="muted">Generado el {html.escape(generated_at)}.</p>
   </section>
+
+  {discovery_block}
 
   <section>
     <h2>🔍 Vulnerabilidades</h2>

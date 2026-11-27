@@ -13,12 +13,17 @@ from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
 from lynceus_sec.validator.common import (
+    DEFAULT_SURFACES,
     ENVIRONMENT_MARKERS,
     base_arguments,
     discover_tools_via_pool,
     neutral_value,
     new_sandbox_container_name,
+    prompt_attempts,
+    record_discovery,
     string_params,
+    subject_of,
+    surface_kwargs,
 )
 from lynceus_sec.validator.payloads import (
     build_path_traversal_payloads,
@@ -276,10 +281,11 @@ def attempts_to_findings(
                     rule_id=f"ptrav-{attempt['technique']}",
                     vuln_class=VulnClass.PATH_TRAVERSAL,
                     tool=attempt["tool"],
+                    surface=attempt.get("surface"),
                     severity="high",
                     message=(
                         f"Path traversal ({direction}) confirmado en el parámetro "
-                        f"{attempt['parameter']!r} de la tool {attempt['tool']!r} "
+                        f"{attempt['parameter']!r} de {subject_of(attempt)} "
                         f"({attempt['technique']})"
                     ),
                     evidence=evidence,
@@ -287,7 +293,11 @@ def attempts_to_findings(
                     parameter=attempt["parameter"],
                     technique=attempt["technique"],
                     payload=attempt["payload"],
-                    reproduction=[ReproductionCall(tool=attempt["tool"], arguments=attempt["arguments"])],
+                    reproduction=[
+                        ReproductionCall(
+                            tool=attempt["tool"], arguments=attempt["arguments"], surface=attempt.get("surface"),
+                        )
+                    ],
                 )
             )
         elif status == "inconclusive":
@@ -295,6 +305,17 @@ def attempts_to_findings(
         # not_confirmed: resultado negativo normal, ni Finding ni informe aparte
 
     return findings, inconclusive, positive_controls
+
+
+def _all_attempts(tools: Any, fs_root: str, surfaces: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Lectura y escritura sobre las tools y/o los prompts descubiertos, según `surfaces`."""
+    attempts: list[dict[str, Any]] = []
+    if "tools" in surfaces:
+        attempts += build_attempts(tools, fs_root) + build_write_attempts(tools, fs_root)
+    if "prompts" in surfaces:
+        attempts += prompt_attempts(build_attempts, tools, fs_root)
+        attempts += prompt_attempts(build_write_attempts, tools, fs_root)
+    return attempts
 
 
 def validate_case(
@@ -309,6 +330,7 @@ def validate_case(
     server_python: str | None = None,
     jobs: int = 1,
     ctx: ParallelContext | None = None,
+    surfaces: tuple[str, ...] = DEFAULT_SURFACES,
 ) -> tuple[list[Finding], list[dict[str, Any]], list[dict[str, Any]]]:
     """Ver `cmdi.validate_case`: misma rama `jobs <= 1`/`ctx is None`
     idéntica a siempre, misma rama paralela con el pool y el semáforo
@@ -321,9 +343,10 @@ def validate_case(
     if jobs <= 1 or ctx is None:
         tools = run_harness(
             case_dir, image=image, timeout=discover_timeout, fs_root=fs_root, entry=entry,
-            pythonpath=pythonpath, server_python=server_python,
+            pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
         )
-        attempts = build_attempts(tools, fs_root) + build_write_attempts(tools, fs_root)
+        record_discovery(tools)
+        attempts = _all_attempts(tools, fs_root, surfaces)
         if not attempts:
             return [], [], []
 
@@ -338,10 +361,11 @@ def validate_case(
         tools = discover_tools_via_pool(
             ctx, case_dir, image=image, timeout=discover_timeout, fs_root=fs_root, entry=entry,
             pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
-            run_harness=run_harness, kill_container=kill_container,
+            run_harness=run_harness, kill_container=kill_container, **surface_kwargs(surfaces),
         )
+        record_discovery(tools)
 
-        attempts = build_attempts(tools, fs_root) + build_write_attempts(tools, fs_root)
+        attempts = _all_attempts(tools, fs_root, surfaces)
         if not attempts:
             return [], [], []
 

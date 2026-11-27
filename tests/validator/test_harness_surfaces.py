@@ -127,10 +127,10 @@ def _pages(*pages):
 def test_list_all_follows_next_cursor_across_pages():
     fetch, calls = _pages((["a", "b"], "c1"), (["c"], "c2"), (["d"], None))
 
-    items, truncated = asyncio.run(harness._list_all(fetch, "tools"))
+    items, reason = asyncio.run(harness._list_all(fetch, "tools"))
 
     assert items == ["a", "b", "c", "d"]
-    assert truncated is False
+    assert reason is None
     assert calls == [None, "c1", "c2"]
 
 
@@ -142,30 +142,30 @@ def test_list_all_stops_at_the_page_cap(monkeypatch):
         calls.append(cursor)
         return SimpleNamespace(tools=["x"], nextCursor=f"c{len(calls)}")
 
-    items, truncated = asyncio.run(harness._list_all(fetch, "tools"))
+    items, reason = asyncio.run(harness._list_all(fetch, "tools"))
 
     assert len(calls) == 3
     assert items == ["x", "x", "x"]
-    assert truncated is True
+    assert reason == "page_cap"
 
 
 def test_list_all_stops_at_the_item_cap(monkeypatch):
     monkeypatch.setattr(harness, "_MAX_LIST_ITEMS", 5)
     fetch, _calls = _pages((list("abc"), "c1"), (list("def"), "c2"), (list("ghi"), None))
 
-    items, truncated = asyncio.run(harness._list_all(fetch, "tools"))
+    items, reason = asyncio.run(harness._list_all(fetch, "tools"))
 
     assert items == list("abcde")
-    assert truncated is True
+    assert reason == "item_cap"
 
 
 def test_list_all_stops_on_a_repeated_cursor():
     fetch, calls = _pages((["a"], "same"), (["b"], "same"), (["never"], None))
 
-    items, truncated = asyncio.run(harness._list_all(fetch, "tools"))
+    items, reason = asyncio.run(harness._list_all(fetch, "tools"))
 
     assert items == ["a", "b"]
-    assert truncated is True
+    assert reason == "repeated_cursor"
     assert len(calls) == 2
 
 
@@ -217,3 +217,37 @@ def test_run_harness_does_not_pass_surfaces(monkeypatch):
 
     assert runner.run_harness(CASE_DIR) == []
     assert "--surfaces" not in seen["cmd"]
+
+
+FAILING_PROMPTS_SERVER = """
+    import anyio
+    from mcp.server.lowlevel import Server
+    from mcp.server.stdio import stdio_server
+    from mcp.types import Tool
+
+    server = Server("failing-prompts")
+
+    @server.list_tools()
+    async def list_tools():
+        return [Tool(name="ping", description="d", inputSchema={"type": "object", "properties": {}})]
+
+    @server.list_prompts()
+    async def list_prompts():
+        raise RuntimeError("listado de prompts roto")
+
+    async def main():
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+
+    anyio.run(main)
+"""
+
+
+def test_a_failing_prompts_listing_goes_to_errors_without_losing_the_tools(tmp_path):
+    payload = asyncio.run(harness._list_surfaces(
+        _write(tmp_path, FAILING_PROMPTS_SERVER), sys.executable, ("tools", "prompts"),
+    ))
+
+    assert [tool["name"] for tool in payload["tools"]] == ["ping"]
+    assert "prompts" not in payload
+    assert "listado de prompts roto" in payload["errors"]["prompts"]
