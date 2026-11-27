@@ -48,6 +48,7 @@ from lynceus_sec.cli_render import (
 from lynceus_sec.cli_sarif import build_sarif_report
 from lynceus_sec.core.metrics import compute_metrics
 from lynceus_sec.core.model import Finding, Label
+from lynceus_sec.core.surfaces import DEFAULT_SURFACES, SurfacesError, parse_surfaces
 from lynceus_sec.report import CAPABILITY_EXPLANATION, CLASS_LABELS, group_findings
 from lynceus_sec.validator import build as build_mod
 from lynceus_sec.validator import clean as clean_mod
@@ -98,6 +99,14 @@ def _normalize_classes(classes: list[str], console) -> list[str]:
 
 def _network_for(class_name: str) -> str:
     return "internal" if class_name == "ssrf" else "none"
+
+
+def _validate_surfaces_option(value: str, console) -> tuple[str, ...]:
+    try:
+        return parse_surfaces(value)
+    except SurfacesError as exc:
+        console.print(f"Error: {exc}")
+        raise typer.Exit(2)
 
 
 def _validate_jobs_option(value: int, console) -> int:
@@ -346,6 +355,8 @@ def _build_json_payload(
         "vulnerabilities": [
             {
                 "case": g.case,
+                # `surface` ausente = tool; si no, "prompt" o "resource".
+                **({"surface": g.surface} if g.surface else {}),
                 "tool": g.tool,
                 "parameter": g.parameter,
                 "vuln_class": g.vuln_class.value,
@@ -416,6 +427,11 @@ def scan(
         help="Imagen 'lynceus-target:<12 hex>' (de 'lynceus build') en la que arrancar el servidor; "
         "por defecto se usa el sandbox y su propio intérprete.",
     ),
+    surfaces: str = typer.Option(
+        ",".join(DEFAULT_SURFACES), "--surfaces",
+        help="Superficies MCP a atacar, separadas por comas: tools (por defecto). "
+        "Con el valor por defecto la salida no cambia.",
+    ),
     jobs: int = typer.Option(
         1, "--jobs",
         help=f"Contenedores a la vez, repartiendo intentos y clases distintas ({parallel.MIN_JOBS}-{parallel.MAX_JOBS}).",
@@ -430,6 +446,7 @@ def scan(
     normalized_classes = _normalize_classes(classes, console)
     fs_root = _validate_fs_root(fs_root, console)
     image = _validate_target_image(image, console)
+    _validate_surfaces_option(surfaces, console)
     jobs = _validate_jobs_option(jobs, console)
     _warn_if_jobs_exceed_cpus(jobs, console)
 
@@ -686,6 +703,11 @@ def bench(
         help="Suite a validar: 'current' (benchmark/cases, por defecto, no cambia) o "
         "'real' (benchmark/real, servidores reales con CVE conocido).",
     ),
+    surfaces: str = typer.Option(
+        ",".join(DEFAULT_SURFACES), "--surfaces",
+        help="Superficies MCP a atacar, separadas por comas: tools (por defecto). "
+        "Con el valor por defecto la salida no cambia.",
+    ),
     jobs: int = typer.Option(
         1, "--jobs",
         help=f"Contenedores a la vez, repartiendo intentos y clases distintas ({parallel.MIN_JOBS}-{parallel.MAX_JOBS}).",
@@ -699,6 +721,7 @@ def bench(
 
     normalized_classes = _normalize_classes(classes, console)
     suite = _validate_suite_option(suite, console)
+    _validate_surfaces_option(surfaces, console)
     jobs = _validate_jobs_option(jobs, console)
     _warn_if_jobs_exceed_cpus(jobs, console)
 

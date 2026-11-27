@@ -4,7 +4,8 @@ Solo biblioteca estándar y `mcp`: este script se ejecuta dentro del contenedor,
 donde no está instalado el paquete `lynceus_sec`.
 
 Dos modos:
-- `list` (por defecto): initialize + list_tools, sin llamar a ninguna tool.
+- `list` (por defecto): initialize + list_tools (paginado), sin llamar a ninguna tool.
+  Con `--surfaces` también lista prompts y resources (ver `_list_surfaces`).
 - `validate`: recibe una lista de intentos y para cada uno arranca un
   servidor nuevo y llama a la tool indicada. Nunca confía en lo que el
   servidor reporte: el oráculo lo decide el propio harness. El JSON de los
@@ -240,17 +241,100 @@ def _resolve_interpreter(path: str | None) -> str:
     return path
 
 
-async def _list_tools(server_path: str, interpreter: str) -> dict[str, Any]:
+# Topes de paginación (`nextCursor`): un servidor hostil podría devolver
+# cursores sin fin o listas enormes; se corta y se avisa en `truncated`.
+_MAX_LIST_PAGES = 20
+_MAX_LIST_ITEMS = 500
+
+_ALL_SURFACES = ("tools", "prompts", "resources")
+
+
+async def _list_all(fetch: Callable[[str | None], Any], attribute: str) -> tuple[list[Any], bool]:
+    """Recorre las páginas de un `*/list` siguiendo `nextCursor`. Devuelve los
+    elementos (como mucho `_MAX_LIST_ITEMS`) y si la lista quedó truncada por
+    los topes o por un cursor repetido."""
+    items: list[Any] = []
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    for _ in range(_MAX_LIST_PAGES):
+        result = await fetch(cursor)
+        items.extend(getattr(result, attribute))
+        cursor = result.nextCursor
+        if not cursor:
+            return items[:_MAX_LIST_ITEMS], len(items) > _MAX_LIST_ITEMS
+        if cursor in seen_cursors or len(items) >= _MAX_LIST_ITEMS:
+            return items[:_MAX_LIST_ITEMS], True
+        seen_cursors.add(cursor)
+    return items[:_MAX_LIST_ITEMS], True
+
+
+async def _list_surfaces(server_path: str, interpreter: str, surfaces: tuple[str, ...] = ("tools",)) -> dict[str, Any]:
+    """initialize + `*/list` de las superficies pedidas, en una sola sesión.
+
+    `tools` siempre va en la salida (clave `tools`, como siempre). `prompts`,
+    `resources` y `resource_templates` solo si se piden y el servidor declara
+    la capacidad (llamar a un `*/list` sin soporte da un error de método o
+    cuelga). Un fallo en una superficie nueva no tira el descubrimiento de
+    las tools: queda en `errors`. Los nombres y URIs vienen del servidor
+    analizado: no confiables."""
     params = StdioServerParameters(command=interpreter, args=[server_path], env=_server_env())
+    payload: dict[str, Any] = {}
+    truncated: list[str] = []
+    errors: dict[str, str] = {}
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        result = await session.list_tools()
-    return {
-        "tools": [
-            {"name": tool.name, "input_schema": tool.inputSchema}
-            for tool in result.tools
-        ]
-    }
+        capabilities = session.get_server_capabilities()
+
+        tools, tools_truncated = await _list_all(session.list_tools, "tools")
+        payload["tools"] = [{"name": tool.name, "input_schema": tool.inputSchema} for tool in tools]
+        if tools_truncated:
+            truncated.append("tools")
+
+        if "prompts" in surfaces and capabilities is not None and capabilities.prompts is not None:
+            try:
+                prompts, was_truncated = await _list_all(session.list_prompts, "prompts")
+                payload["prompts"] = [
+                    {
+                        "name": prompt.name,
+                        "arguments": [
+                            {"name": argument.name, "required": bool(argument.required)}
+                            for argument in prompt.arguments or []
+                        ],
+                    }
+                    for prompt in prompts
+                ]
+                if was_truncated:
+                    truncated.append("prompts")
+            except Exception as exc:  # noqa: BLE001 - un fallo aquí no debe perder las tools
+                errors["prompts"] = _describe(exc)
+
+        if "resources" in surfaces and capabilities is not None and capabilities.resources is not None:
+            try:
+                resources, was_truncated = await _list_all(session.list_resources, "resources")
+                payload["resources"] = [{"uri": str(resource.uri), "name": resource.name} for resource in resources]
+                if was_truncated:
+                    truncated.append("resources")
+            except Exception as exc:  # noqa: BLE001
+                errors["resources"] = _describe(exc)
+            try:
+                templates, was_truncated = await _list_all(session.list_resource_templates, "resourceTemplates")
+                payload["resource_templates"] = [
+                    {"uri_template": template.uriTemplate, "name": template.name} for template in templates
+                ]
+                if was_truncated:
+                    truncated.append("resource_templates")
+            except Exception as exc:  # noqa: BLE001
+                errors["resource_templates"] = _describe(exc)
+
+    if truncated:
+        payload["truncated"] = truncated
+    if errors:
+        payload["errors"] = errors
+    return payload
+
+
+async def _list_tools(server_path: str, interpreter: str) -> dict[str, Any]:
+    return await _list_surfaces(server_path, interpreter, ("tools",))
 
 
 async def _call_once(server_path: str, attempt: dict[str, Any], interpreter: str) -> tuple[bool, str]:
@@ -407,7 +491,17 @@ def main() -> int:
     )
     parser.add_argument("--total-timeout", type=float, default=60.0)
     parser.add_argument("--server-python", default=None)
+    parser.add_argument(
+        "--surfaces", default="tools",
+        help="Solo en modo list: superficies a descubrir, separadas por comas (tools, prompts, resources).",
+    )
     args = parser.parse_args()
+
+    surfaces = tuple(part for part in args.surfaces.split(",") if part)
+    unknown = [surface for surface in surfaces if surface not in _ALL_SURFACES]
+    if unknown or not surfaces:
+        print(json.dumps({"error": f"--surfaces no válido: {args.surfaces!r}"}))
+        return 1
 
     try:
         interpreter = _resolve_interpreter(args.server_python)
@@ -432,7 +526,9 @@ def main() -> int:
         return 0
 
     try:
-        payload = asyncio.run(asyncio.wait_for(_list_tools(args.server_path, interpreter), timeout=args.timeout))
+        payload = asyncio.run(
+            asyncio.wait_for(_list_surfaces(args.server_path, interpreter, surfaces), timeout=args.timeout)
+        )
     except Exception as exc:  # noqa: BLE001 - el harness reporta cualquier fallo como JSON, no lo propaga
         print(json.dumps({"error": _describe(exc)}))
         return 1

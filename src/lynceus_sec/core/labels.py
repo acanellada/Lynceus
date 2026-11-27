@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from lynceus_sec.core.model import Label, VulnClass
+from lynceus_sec.core.model import Label, Surface, VulnClass
 
 
 class _VulnEntry(BaseModel):
@@ -15,6 +15,7 @@ class _VulnEntry(BaseModel):
     tool: str
     file: str
     parameter: str
+    surface: Surface | None = None
 
 
 class _LabelsFile(BaseModel):
@@ -47,14 +48,14 @@ def load_labels(benchmark_dir: Path) -> dict[str, list[Label]]:
                 f"con el nombre de la carpeta ({case_id!r})"
             )
 
-        seen_keys: set[tuple[VulnClass, str]] = set()
+        seen_keys: set[tuple[VulnClass, str | None, str]] = set()
         labels: list[Label] = []
         for entry in parsed.vulnerabilities:
-            key = (entry.vuln_class, entry.tool)
+            key = (entry.vuln_class, entry.surface, entry.tool)
             if key in seen_keys:
                 raise ValueError(
                     f"Etiqueta duplicada en {labels_path}: class={entry.vuln_class.value}, "
-                    f"tool={entry.tool!r}"
+                    f"tool={entry.tool!r}" + (f", surface={entry.surface}" if entry.surface else "")
                 )
             seen_keys.add(key)
             labels.append(
@@ -64,6 +65,7 @@ def load_labels(benchmark_dir: Path) -> dict[str, list[Label]]:
                     tool=entry.tool,
                     file=entry.file,
                     parameter=entry.parameter,
+                    surface=entry.surface,
                 )
             )
 

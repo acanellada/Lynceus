@@ -1,0 +1,37 @@
+"""Superficies MCP que Lynceus puede atacar y la opción `--surfaces`.
+
+`tools` es la de siempre y el valor por defecto: con él, la salida de `scan`,
+`bench` y `bench --suite real` no cambia. `prompts` y `resources` se
+activan explícitamente.
+"""
+
+from __future__ import annotations
+
+ALL_SURFACES = ("tools", "prompts", "resources")
+DEFAULT_SURFACES = ("tools",)
+
+# Superficies con ataque implementado. Pedir otra es un error claro, no un
+# no-op silencioso. Crece fase a fase.
+IMPLEMENTED_SURFACES = ("tools",)
+
+
+class SurfacesError(ValueError):
+    pass
+
+
+def parse_surfaces(value: str) -> tuple[str, ...]:
+    """`"tools,prompts"` -> `("tools", "prompts")`, sin duplicados y en el
+    orden canónico. Lanza `SurfacesError` si hay valores desconocidos, está
+    vacío o pide una superficie aún no implementada."""
+    parts = [part.strip().lower() for part in value.split(",") if part.strip()]
+    if not parts:
+        raise SurfacesError("--surfaces no puede estar vacío")
+    unknown = [part for part in parts if part not in ALL_SURFACES]
+    if unknown:
+        raise SurfacesError(
+            f"Superficie desconocida: {', '.join(unknown)}. Opciones válidas: {', '.join(ALL_SURFACES)}."
+        )
+    not_yet = [part for part in parts if part not in IMPLEMENTED_SURFACES]
+    if not_yet:
+        raise SurfacesError(f"Superficie aún no implementada: {', '.join(not_yet)}.")
+    return tuple(surface for surface in ALL_SURFACES if surface in parts)

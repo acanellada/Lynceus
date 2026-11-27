@@ -192,19 +192,29 @@ def _artifact_location(target: str, entry: str, sarif_root: str | None) -> dict:
     return {"locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]}
 
 
-def _fingerprint(case: str, tool: str, parameter: str | None, class_name: str) -> dict:
+def _fingerprint(
+    case: str, tool: str, parameter: str | None, class_name: str, surface: str | None = None,
+) -> dict:
     # "\x1f" (separador de unidad) nunca aparece en nombres de tool/parameter
     # legítimos, así que no hay colisiones tipo ("a|b", "c") vs ("a", "b|c").
-    digest_input = "\x1f".join((case, tool, parameter or "", class_name))
+    # `surface` solo entra en la huella si no es una tool: la de las tools no
+    # cambia nunca (los baselines ya subidos a code scanning siguen valiendo).
+    parts = (case, tool, parameter or "", class_name)
+    if surface:
+        parts += (surface,)
+    digest_input = "\x1f".join(parts)
     digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
     return {_FINGERPRINT_KEY: digest}
 
 
-def _logical_locations(tool: str, parameter: str | None) -> list[dict]:
-    locations = [{"name": tool, "kind": "function"}]
+def _logical_locations(tool: str, parameter: str | None, surface: str | None = None) -> list[dict]:
+    locations = [{"name": tool, "kind": "resource" if surface else "function"}]
     if parameter is not None:
         locations.append({"name": parameter, "kind": "parameter"})
     return locations
+
+
+_SURFACE_NOUN = {None: "la herramienta", "prompt": "el prompt", "resource": "el resource"}
 
 
 def _serialize_reproduction(calls: list[ReproductionCall] | None) -> list[dict]:
@@ -214,21 +224,24 @@ def _serialize_reproduction(calls: list[ReproductionCall] | None) -> list[dict]:
 def _vulnerability_result(group, target: str, entry: str, sarif_root: str | None) -> dict:
     tool = group.tool
     parameter = group.parameter
+    surface = group.surface
     class_label = CLASS_LABELS.get(group.vuln_class.value, group.vuln_class.value)
-    message = f"{class_label} confirmada en la herramienta '{tool}'"
+    message = f"{class_label} confirmada en {_SURFACE_NOUN[surface]} '{tool}'"
     if parameter is not None:
         message += f", parámetro '{parameter}'"
 
     location = _artifact_location(target, entry, sarif_root)
-    location["locations"][0]["logicalLocations"] = _logical_locations(tool, parameter)
+    location["locations"][0]["logicalLocations"] = _logical_locations(tool, parameter, surface)
 
     return {
         "ruleId": _RULE_ID_BY_CLASS[group.vuln_class],
         "level": "error",
         "message": {"text": message},
         **location,
-        "partialFingerprints": _fingerprint(group.case, tool, parameter, group.vuln_class.value),
+        "partialFingerprints": _fingerprint(group.case, tool, parameter, group.vuln_class.value, surface),
         "properties": {
+            # `surface` ausente = tool; si no, "prompt" o "resource".
+            **({"surface": surface} if surface else {}),
             "tool": tool,
             "parameter": parameter,
             "techniques": group.techniques,

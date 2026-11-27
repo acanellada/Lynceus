@@ -1,15 +1,27 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 
 class VulnClass(str, Enum):
     COMMAND_INJECTION = "command_injection"
     PATH_TRAVERSAL = "path_traversal"
     SSRF = "ssrf"
+
+
+# Superficie MCP donde se confirma un hallazgo. `None` = tool (el caso de
+# siempre): por compatibilidad, un hallazgo de tool no lleva el campo en
+# ninguna salida; solo los de `prompt` o `resource` lo declaran.
+Surface = Literal["prompt", "resource"]
 
 
 class Label(BaseModel):
@@ -20,6 +32,7 @@ class Label(BaseModel):
     tool: str
     file: str
     parameter: str
+    surface: Surface | None = None
 
 
 class ReproductionCall(BaseModel):
@@ -30,6 +43,14 @@ class ReproductionCall(BaseModel):
 
     tool: str
     arguments: dict[str, Any]
+    surface: Surface | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_surface_for_tools(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("surface") is None:
+            data.pop("surface", None)
+        return data
 
 
 class Finding(BaseModel):
@@ -47,3 +68,4 @@ class Finding(BaseModel):
     technique: str | None = None
     payload: str | None = None
     reproduction: list[ReproductionCall] | None = None
+    surface: Surface | None = None

@@ -74,6 +74,7 @@ class FindingGroup:
     vuln_class: VulnClass
     severity: str
     findings: list[Finding] = field(default_factory=list)
+    surface: str | None = None  # None = tool
 
     @property
     def techniques(self) -> list[str]:
@@ -85,21 +86,22 @@ class FindingGroup:
 
 
 def group_findings(findings: list[Finding]) -> list[FindingGroup]:
-    """Agrupa por (case, tool, parameter, vuln_class), en orden de aparición.
+    """Agrupa por (case, surface, tool, parameter, vuln_class), en orden de aparición.
 
     La clave usa `tool`/`parameter` tal cual (nunca interpretados): dos
-    hallazgos solo caen en el mismo grupo si esos cuatro valores coinciden
-    exactamente.
+    hallazgos solo caen en el mismo grupo si esos valores coinciden
+    exactamente. `surface` es None para las tools: un prompt y una tool con
+    el mismo nombre y parámetro son vulnerabilidades distintas.
     """
-    groups: dict[tuple[str, str, str | None, VulnClass], FindingGroup] = {}
-    order: list[tuple[str, str, str | None, VulnClass]] = []
+    groups: dict[tuple[str, str | None, str, str | None, VulnClass], FindingGroup] = {}
+    order: list[tuple[str, str | None, str, str | None, VulnClass]] = []
 
     for finding in findings:
-        key = (finding.case, finding.tool, finding.parameter, finding.vuln_class)
+        key = (finding.case, finding.surface, finding.tool, finding.parameter, finding.vuln_class)
         if key not in groups:
             groups[key] = FindingGroup(
                 case=finding.case, tool=finding.tool, parameter=finding.parameter,
-                vuln_class=finding.vuln_class, severity=finding.severity,
+                vuln_class=finding.vuln_class, severity=finding.severity, surface=finding.surface,
             )
             order.append(key)
         groups[key].findings.append(finding)

@@ -361,6 +361,39 @@ def _execute(
         raise RunnerError(f"Salida del harness no es JSON válido para {case_dir}: {proc.stdout!r}") from exc
 
 
+def parse_harness_surfaces(payload: dict[str, Any]) -> dict[str, Any]:
+    """Como `parse_harness_output`, pero devuelve el JSON completo del modo
+    `list` (`tools` y, si se pidieron y existen, `prompts`, `resources`,
+    `resource_templates`, `truncated`, `errors`)."""
+    parse_harness_output(payload)  # mismas comprobaciones: error del harness y clave `tools`
+    return payload
+
+
+def run_harness_surfaces(
+    case_dir: Path,
+    surfaces: tuple[str, ...],
+    *,
+    image: str = DEFAULT_IMAGE,
+    timeout: float = 20.0,
+    network: str = "none",
+    fs_root: str = DEFAULT_FS_ROOT,
+    entry: str = DEFAULT_ENTRY,
+    pythonpath: list[str] | None = None,
+    server_python: str | None = None,
+    container_name: str | None = None,
+) -> dict[str, Any]:
+    """Descubre las superficies pedidas (ver `harness._list_surfaces`). Para
+    `("tools",)` equivale a `run_harness`, pero devolviendo el JSON entero."""
+    _check_docker_and_image(image)
+    container_name, cmd = build_docker_command(
+        case_dir, image=image, timeout=timeout, network=network, fs_root=fs_root,
+        entry=entry, pythonpath=pythonpath, server_python=server_python, container_name=container_name,
+        extra_harness_args=["--surfaces", ",".join(surfaces)],
+    )
+    payload = _execute(case_dir, cmd, container_name, wall_clock_timeout=timeout + 10)
+    return parse_harness_surfaces(payload)
+
+
 def run_harness(
     case_dir: Path,
     *,
