@@ -11,7 +11,7 @@
 
 Lynceus analiza servidores MCP (Model Context Protocol) y **solo reporta los fallos de implementación que consigue reproducir** dentro de un sandbox aislado, con la evidencia y la llamada exacta que los reproduce.
 
-> **Estado:** en desarrollo (v0.1.0). Se instala desde el código fuente; no está publicado en PyPI.
+> **Estado:** en desarrollo (v0.2.0). Se instala desde el código fuente; no está publicado en PyPI.
 
 <p align="center">
   <img src="docs/img/lynceus-scan.png" alt="Ejemplo de lynceus scan confirmando una SSRF" width="100%">
@@ -236,6 +236,10 @@ El servidor analizado es código no confiable. Lynceus lo ejecuta siempre dentro
 
 El modelo de amenazas completo está en [`docs/threat-model.md`](docs/threat-model.md).
 
+## Solución de problemas
+
+- **Una validación se cortó** (intentos inconclusos con «sin progreso en N s», o un error «El harness no terminó…»): Lynceus guarda un diagnóstico del contenedor, ya saneado y acotado (estado de Docker, últimas líneas de log, procesos, recursos y desfase entre relojes), en `~/.cache/lynceus/diagnostics/` (o en `$LYNCEUS_CACHE_DIR/diagnostics/` si defines esa variable), con permisos 0600. La ruta exacta aparece en el detalle del intento inconcluso o en el mensaje del error.
+
 ## Limitaciones
 
 - Las dependencias del servidor solo se instalan desde paquetes precompilados: un paquete que solo exista como código fuente no se puede usar.
@@ -246,9 +250,13 @@ El modelo de amenazas completo está en [`docs/threat-model.md`](docs/threat-mod
 
 ## Hoja de ruta
 
-- Ampliar la suite real con más casos que tengan versión vulnerable y corregida, y añadir un oráculo de escritura para path traversal.
+Hecho: oráculo de escritura para path traversal, salida SARIF, GitHub Action y ataque a prompts (v0.2.0).
+
+Pendiente:
+
+- Atacar `resources` (hoy `--surfaces resources` se rechaza con un error).
+- Ampliar la suite real con más casos que tengan versión vulnerable y corregida.
 - Un lote de casos nuevo, no usado durante el desarrollo, para una medida independiente.
-- Salida SARIF y GitHub Action.
 - Distribución como skill para agentes de código, cuando haya una versión estable.
 
 El detalle está en [`docs/roadmap.md`](docs/roadmap.md).
