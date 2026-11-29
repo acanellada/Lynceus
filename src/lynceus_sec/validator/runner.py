@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 import json
+import logging
+import secrets
 import shutil
 import subprocess
+import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lynceus_sec.validator import parallel
+from lynceus_sec.validator import diagnostics, parallel
 
 if TYPE_CHECKING:
     from lynceus_sec.validator.parallel import ParallelContext
+
+_LOG = logging.getLogger(__name__)
+
+# Vigilante de inactividad de `run_validate`: el harness anuncia en stderr cada
+# intento terminado (ver `harness.PROGRESS_PREFIX`); si pasan `call_timeout +
+# IDLE_GRACE` segundos sin ninguna línea, el host corta. `IDLE_GRACE` cubre el
+# arranque del contenedor y el cierre del servidor tras un intento que agota su
+# timeout (cierre de stdin, SIGTERM, SIGKILL). El límite de seguridad de
+# siempre (`total_timeout`/`wall_clock_timeout`, por número de intentos) sigue
+# ahí: el vigilante detecta un cuelgue, no limita lo lento pero legítimo.
+IDLE_GRACE = 30.0
+# `docker kill` sobre un daemon colgado no debe colgar también la limpieza.
+KILL_TIMEOUT = 10.0
+_WATCH_POLL_INTERVAL = 0.25
+_STDERR_TAIL_LINES = 40
 
 HARNESS_PATH = Path(__file__).resolve().with_name("harness.py")
 RECEIVER_PATH = Path(__file__).resolve().with_name("receiver.py")
@@ -186,9 +205,43 @@ def remove_network(name: str) -> None:
     subprocess.run(build_network_rm_cmd(name), check=False, capture_output=True, text=True)
 
 
-def kill_container(name: str) -> None:
-    """Mata un contenedor por nombre; mejor esfuerzo, no lanza si ya no existe."""
-    subprocess.run(["docker", "kill", name], check=False, capture_output=True)
+def kill_container(name: str, *, timeout: float = KILL_TIMEOUT) -> bool:
+    """Mata un contenedor por nombre; mejor esfuerzo, no lanza si ya no existe.
+
+    Con un `timeout` (10 s por defecto) para que un daemon colgado no cuelgue
+    también la limpieza: si expira se registra (`logging`, nivel WARNING) y se
+    devuelve `False` (el contenedor puede seguir vivo); `True` si `docker
+    kill` terminó, con el código que fuera."""
+    try:
+        subprocess.run(["docker", "kill", name], check=False, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _LOG.warning("docker kill %s no respondió en %.0fs: el contenedor puede seguir vivo", name, timeout)
+        return False
+    except OSError as exc:
+        _LOG.warning("docker kill %s no se pudo ejecutar: %s", name, type(exc).__name__)
+        return False
+    return True
+
+
+def _kill_note(name: str) -> str:
+    """Mata el contenedor y devuelve una nota para el mensaje de error si no se pudo."""
+    if kill_container(name):
+        return ""
+    return f"\n(docker kill {name} no respondió en {KILL_TIMEOUT:.0f}s: el contenedor puede seguir vivo)"
+
+
+def _diagnose(
+    container_name: str, start_mono: float, start_wall: float, reason: str, *, token: str | None = None,
+) -> diagnostics.Diagnostics:
+    """Diagnóstico del contenedor (ver `diagnostics`), recogido antes de matarlo.
+    Nunca lanza: un fallo aquí no debe tapar el error que se está informando."""
+    try:
+        return diagnostics.collect_and_store(
+            container_name, reason=reason, secrets=(token,) if token else (),
+            wall_elapsed=time.time() - start_wall, monotonic_elapsed=time.monotonic() - start_mono,
+        )
+    except Exception as exc:  # noqa: BLE001 - mejor esfuerzo
+        return diagnostics.Diagnostics(text=f"(no se pudo recoger el diagnóstico: {type(exc).__name__})", path=None)
 
 
 def build_receiver_command(
@@ -345,6 +398,23 @@ def _check_docker_and_image(image: str) -> None:
         )
 
 
+def _payload_from_output(case_dir: Path, returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
+    if returncode != 0:
+        try:
+            detail = json.loads(stdout).get("error", stdout)
+        except json.JSONDecodeError:
+            detail = stdout.strip()
+        stderr = stderr.strip()
+        if stderr:
+            detail = f"{detail} | stderr: {stderr}"
+        raise RunnerError(f"El harness falló (code={returncode}) para {case_dir}: {detail}")
+
+    try:
+        return json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise RunnerError(f"Salida del harness no es JSON válido para {case_dir}: {stdout!r}") from exc
+
+
 def _execute(
     case_dir: Path, cmd: list[str], container_name: str, wall_clock_timeout: float,
     *, input_text: str | None = None,
@@ -352,30 +422,152 @@ def _execute(
     """Ejecuta el comando docker, mata el contenedor si expira y devuelve el
     JSON del harness. `input_text`, si se da, se escribe en el stdin del
     proceso `docker run` y se cierra (igual que hace `subprocess.run` con
-    `input=`); solo `run_validate` lo usa, junto con `stdin=True` en
-    `build_docker_command`."""
+    `input=`). Es el camino corto (descubrimiento); `run_validate` usa
+    `_execute_watched`, con vigilante de inactividad. Al expirar, recoge el
+    diagnóstico del contenedor antes de matarlo."""
+    start_mono, start_wall = time.monotonic(), time.time()
     try:
         proc = subprocess.run(
             cmd, check=False, capture_output=True, text=True, timeout=wall_clock_timeout, input=input_text,
         )
     except subprocess.TimeoutExpired as exc:
-        kill_container(container_name)
-        raise RunnerError(f"El harness no terminó en {wall_clock_timeout}s para {case_dir}") from exc
+        diag = _diagnose(container_name, start_mono, start_wall, f"el harness no terminó en {wall_clock_timeout}s")
+        note = _kill_note(container_name)
+        raise RunnerError(
+            f"El harness no terminó en {wall_clock_timeout}s para {case_dir}\n{diag.message()}{note}"
+        ) from exc
 
-    if proc.returncode != 0:
+    return _payload_from_output(case_dir, proc.returncode, proc.stdout, proc.stderr)
+
+
+def _execute_watched(
+    case_dir: Path, cmd: list[str], container_name: str, wall_clock_timeout: float,
+    *, input_text: str, idle_timeout: float, token: str, attempts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Como `_execute` para `run_validate`, pero con `Popen` y un vigilante de
+    inactividad.
+
+    El harness (modo `--progress`) recibe `token` como primera línea de stdin y
+    escribe en stderr una línea `LYNCEUS_PROGRESS <token> <resultado>` por
+    intento terminado. Solo cuentan las líneas con el token (el servidor
+    analizado hereda el stderr del harness y podría escribir cualquier cosa).
+    Tres finales posibles:
+
+    - El proceso termina: se devuelve su JSON de stdout, como siempre.
+    - Pasan `idle_timeout` s sin una línea de progreso: se recoge el diagnóstico,
+      se mata el contenedor y se devuelve `{"results": ...}` con los resultados
+      de los intentos ya terminados y `inconclusive` (nunca `not_confirmed`) para
+      los demás, con el motivo.
+    - Se supera `wall_clock_timeout` (el límite de seguridad por número de
+      intentos): diagnóstico, kill y `RunnerError`, como antes.
+    """
+    start_mono, start_wall = time.monotonic(), time.time()
+    lock = threading.Lock()
+    last_progress = [start_mono]
+    finished: dict[str, dict[str, Any]] = {}
+    stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
+    stdout_parts: list[str] = []
+    marker = f"{diagnostics.PROGRESS_PREFIX} {token} "
+
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+    )
+
+    def feed_stdin() -> None:
         try:
-            detail = json.loads(proc.stdout).get("error", proc.stdout)
-        except json.JSONDecodeError:
-            detail = proc.stdout.strip()
-        stderr = proc.stderr.strip()
-        if stderr:
-            detail = f"{detail} | stderr: {stderr}"
-        raise RunnerError(f"El harness falló (code={proc.returncode}) para {case_dir}: {detail}")
+            proc.stdin.write(f"{token}\n{input_text}")
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
 
+    def read_stdout() -> None:
+        try:
+            stdout_parts.append(proc.stdout.read())
+        except (OSError, ValueError):
+            pass
+
+    def read_stderr() -> None:
+        try:
+            for line in proc.stderr:
+                if line.startswith(marker):
+                    try:
+                        result = json.loads(line[len(marker):])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(result, dict) and "id" in result and result.get("status") in _VALID_STATUSES:
+                        with lock:
+                            finished[str(result["id"])] = result
+                            last_progress[0] = time.monotonic()
+                    continue
+                stderr_tail.append(line.rstrip("\n"))
+        except (OSError, ValueError):
+            pass
+
+    threads = [
+        threading.Thread(target=target, daemon=True, name=f"lynceus-watch-{target.__name__}")
+        for target in (feed_stdin, read_stdout, read_stderr)
+    ]
+    for thread in threads:
+        thread.start()
+
+    cause: str | None = None
     try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RunnerError(f"Salida del harness no es JSON válido para {case_dir}: {proc.stdout!r}") from exc
+        while proc.poll() is None:
+            now = time.monotonic()
+            with lock:
+                idle_for = now - last_progress[0]
+            if now - start_mono > wall_clock_timeout:
+                cause = "wall"
+                break
+            if idle_for > idle_timeout:
+                cause = "idle"
+                break
+            time.sleep(_WATCH_POLL_INTERVAL)
+
+        if cause is None:
+            for thread in threads:
+                thread.join(timeout=5.0)
+            return _payload_from_output(
+                case_dir, proc.returncode, "".join(stdout_parts),
+                "\n".join(line for line in stderr_tail if not line.startswith(diagnostics.PROGRESS_PREFIX)),
+            )
+
+        reason = (
+            f"el harness no terminó en {wall_clock_timeout}s" if cause == "wall"
+            else f"sin progreso en {idle_timeout:.0f}s"
+        )
+        diag = _diagnose(container_name, start_mono, start_wall, reason, token=token)
+        note = _kill_note(container_name)
+        if cause == "wall":
+            raise RunnerError(f"El harness no terminó en {wall_clock_timeout}s para {case_dir}\n{diag.message()}{note}")
+
+        _LOG.warning("%s para %s: los intentos sin terminar quedan inconclusive", reason, case_dir)
+        with lock:
+            done = dict(finished)
+        detail = f"{reason}: el harness dejó de responder y se cortó"
+        if diag.path is not None:
+            detail += f" (diagnóstico: {diag.path})"
+        results = [
+            done.get(str(attempt["id"])) or {"id": attempt["id"], "status": "inconclusive", "detail": detail}
+            for attempt in attempts
+        ]
+        return {"results": results}
+    finally:
+        if proc.poll() is None:  # corte, error o interrupción: nunca dejar el cliente docker vivo
+            proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            _LOG.warning("el cliente docker de %s no terminó tras kill", container_name)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+
+_VALID_STATUSES = ("confirmed", "not_confirmed", "inconclusive")
 
 
 def parse_harness_surfaces(payload: dict[str, Any]) -> dict[str, Any]:
@@ -449,8 +641,13 @@ def run_validate(
     pythonpath: list[str] | None = None,
     server_python: str | None = None,
     container_name: str | None = None,
+    idle_timeout: float | None = None,
 ) -> list[dict[str, Any]]:
     """Ejecuta `attempts` dentro del sandbox (un proceso de servidor nuevo por intento).
+
+    `idle_timeout` (por defecto `call_timeout + IDLE_GRACE`) es el vigilante de
+    inactividad de `_execute_watched`: sin línea de progreso del harness en ese
+    tiempo, se corta y los intentos sin terminar salen `inconclusive`.
 
     `total_timeout` y el tiempo máximo del subprocess de Docker escalan con el
     número de intentos si no se fija `total_timeout` explícitamente. `network`
@@ -469,10 +666,14 @@ def run_validate(
     if total_timeout is None:
         total_timeout = max(30.0, len(attempts) * (call_timeout + 5.0))
     wall_clock_timeout = total_timeout + 20.0
+    if idle_timeout is None:
+        idle_timeout = call_timeout + IDLE_GRACE
+    token = secrets.token_hex(16)
 
     extra_args = [
         "--mode", "validate",
         "--attempts-stdin",
+        "--progress",
         "--total-timeout", str(total_timeout),
     ]
     container_name, cmd = build_docker_command(
@@ -480,7 +681,10 @@ def run_validate(
         entry=entry, pythonpath=pythonpath, server_python=server_python,
         container_name=container_name, extra_harness_args=extra_args, stdin=True,
     )
-    payload = _execute(case_dir, cmd, container_name, wall_clock_timeout=wall_clock_timeout, input_text=json.dumps(attempts))
+    payload = _execute_watched(
+        case_dir, cmd, container_name, wall_clock_timeout,
+        input_text=json.dumps(attempts), idle_timeout=idle_timeout, token=token, attempts=attempts,
+    )
 
     if "error" in payload:
         raise RunnerError(f"El harness reportó un error en la validación: {payload['error']}")

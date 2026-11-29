@@ -47,6 +47,17 @@ Dos modos:
     de todas las respuestas se concatenan). La confirmación por token del
     receptor no la decide este harness: vive fuera, en ssrf.py.
 
+Progreso (`--progress`, solo con `--attempts-stdin`): la primera línea de stdin es
+un token aleatorio del host y el resto el JSON de intentos. Por cada intento
+terminado el harness escribe en stderr una línea
+`LYNCEUS_PROGRESS <token> <json del resultado>`; el host la usa como latido (si
+no llegan líneas en un rato, corta) y como resultado de los intentos ya
+acabados. El token lo conoce el harness pero no el servidor analizado (no va
+en argv ni en el entorno; el servidor hereda el stderr del harness, así que
+una línea sin el token se ignora). Con `--progress` también se rearma por
+intento `faulthandler.dump_traceback_later`: si un intento no vuelve a tiempo,
+la pila de todos los hilos queda en stderr (y en `docker logs`).
+
 El punto de entrada (`server_path`, ya resuelto por el llamador a `/case/<entry>`),
 el `PYTHONPATH` del servidor analizado (reenviado desde `os.environ`, ver
 `_server_env`) y el intérprete con el que se arranca el servidor (`--server-python`,
@@ -57,6 +68,7 @@ harness mismo siempre corre con el Python por defecto de la imagen.
 
 import argparse
 import asyncio
+import faulthandler
 import json
 import os
 import sys
@@ -483,13 +495,46 @@ async def _run_one_attempt(
     )
 
 
+PROGRESS_PREFIX = "LYNCEUS_PROGRESS"
+
+# Margen sobre `call_timeout` tras el cual `faulthandler` vuelca la pila de un
+# intento que no ha vuelto: el cierre del servidor (cierre de stdin, SIGTERM,
+# SIGKILL) puede alargar un intento unos segundos más allá de su timeout.
+_STACK_DUMP_MARGIN = 15.0
+
+
+def _emit_progress(token: str, result: dict[str, Any]) -> None:
+    """Una línea por intento terminado, en stderr, con el token del host."""
+    try:
+        sys.stderr.write(f"{PROGRESS_PREFIX} {token} {json.dumps(result)}\n")
+        sys.stderr.flush()
+    except (OSError, ValueError):  # stderr cerrado: el latido es de mejor esfuerzo
+        pass
+
+
+def _arm_stack_dump(seconds: float) -> None:
+    try:
+        faulthandler.dump_traceback_later(seconds, repeat=False, file=sys.stderr)
+    except (OSError, ValueError, AttributeError, RuntimeError):  # stderr sin descriptor real
+        pass
+
+
+def _disarm_stack_dump() -> None:
+    faulthandler.cancel_dump_traceback_later()
+
+
 def _load_attempts(args: argparse.Namespace) -> list[dict[str, Any]]:
     """Dos fuentes posibles para el JSON de intentos: stdin (`--attempts-stdin`,
     lo que usa siempre `runner.py`, para no superar el límite de `argv` con
     muchos intentos) o `--attempts <json>` en argv (solo para invocar el
     harness a mano). Si no se da ninguna, `ValueError`."""
     if args.attempts_stdin:
-        return json.loads(sys.stdin.read())
+        raw = sys.stdin.read()
+        if getattr(args, "progress", False):
+            # Con --progress, la primera línea es el token del host (ver el
+            # docstring del módulo); el resto, el JSON de intentos.
+            args.progress_token, _, raw = raw.partition("\n")
+        return json.loads(raw)
     if args.attempts is not None:
         return json.loads(args.attempts)
     raise ValueError("modo validate sin --attempts ni --attempts-stdin")
@@ -501,16 +546,26 @@ async def _validate(
     call_timeout: float,
     total_timeout: float,
     interpreter: str,
+    progress_token: str | None = None,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + total_timeout
     results = []
     for attempt in attempts:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            results.append({"id": attempt["id"], "status": "inconclusive", "detail": "tiempo total agotado"})
-            continue
-        per_attempt = max(0.5, min(call_timeout, remaining))
-        results.append(await _run_one_attempt(server_path, attempt, per_attempt, interpreter))
+            result = {"id": attempt["id"], "status": "inconclusive", "detail": "tiempo total agotado"}
+        else:
+            per_attempt = max(0.5, min(call_timeout, remaining))
+            if progress_token is not None:
+                _arm_stack_dump(per_attempt + _STACK_DUMP_MARGIN)
+            try:
+                result = await _run_one_attempt(server_path, attempt, per_attempt, interpreter)
+            finally:
+                if progress_token is not None:
+                    _disarm_stack_dump()
+        results.append(result)
+        if progress_token is not None:
+            _emit_progress(progress_token, result)
     return {"results": results}
 
 
@@ -523,6 +578,11 @@ def main() -> int:
     parser.add_argument(
         "--attempts-stdin", action="store_true",
         help="Lee el JSON de --attempts de stdin en vez de argv (evita 'argument list too long' con muchos intentos).",
+    )
+    parser.add_argument(
+        "--progress", action="store_true",
+        help="Solo con --attempts-stdin: la primera línea de stdin es el token del host y cada intento "
+        "terminado se anuncia en stderr (ver el docstring del módulo).",
     )
     parser.add_argument("--total-timeout", type=float, default=60.0)
     parser.add_argument("--server-python", default=None)
@@ -556,7 +616,12 @@ def main() -> int:
         except ValueError as exc:
             print(json.dumps({"error": str(exc)}))
             return 1
-        payload = asyncio.run(_validate(args.server_path, attempts, args.timeout, args.total_timeout, interpreter))
+        payload = asyncio.run(
+            _validate(
+                args.server_path, attempts, args.timeout, args.total_timeout, interpreter,
+                progress_token=getattr(args, "progress_token", None),
+            )
+        )
         print(json.dumps(payload))
         return 0
 

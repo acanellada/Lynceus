@@ -21,6 +21,50 @@ from lynceus_sec.validator.runner import (
 CASE_DIR = Path("/some/case")
 
 
+class _StdinSink:
+    """Recoge lo que `run_validate` escribe en el stdin del proceso, aunque luego lo cierre."""
+
+    def __init__(self):
+        self.written = ""
+
+    def write(self, text):
+        self.written += text
+
+    def close(self):
+        pass
+
+
+def _install_fake_popen(monkeypatch, stdout):
+    """`run_validate` ejecuta docker con `Popen` (vigilante de inactividad): el
+    doble termina al instante con `stdout` y deja en el dict devuelto el
+    comando, los kwargs y el texto escrito en su stdin."""
+    import io
+
+    captured = {}
+
+    class FakePopen:
+        returncode = 0
+
+        def __init__(self, cmd, **kwargs):
+            captured["cmd"], captured["kwargs"] = cmd, kwargs
+            self.stdin = _StdinSink()
+            captured["stdin"] = self.stdin
+            self.stdout = io.StringIO(stdout)
+            self.stderr = io.StringIO("")
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(runner.subprocess, "Popen", FakePopen)
+    return captured
+
+
 def test_includes_all_isolation_protections():
     _, cmd = build_docker_command(CASE_DIR)
 
@@ -162,8 +206,7 @@ def test_run_validate_forwards_server_python_to_docker_command(monkeypatch):
         return "lynceus-sandbox-abc", ["docker", "run", "--rm", "image"]
 
     monkeypatch.setattr(runner, "build_docker_command", fake_build_docker_command)
-    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps({"results": []}), stderr="")
-    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: completed)
+    _install_fake_popen(monkeypatch, json.dumps({"results": []}))
 
     run_validate(CASE_DIR, [], server_python=runner.TARGET_PYTHON)
 
@@ -199,8 +242,7 @@ def test_run_validate_uses_attempts_stdin_flag_not_attempts_in_argv(monkeypatch)
         return "lynceus-sandbox-abc", ["docker", "run", "--rm", "image"]
 
     monkeypatch.setattr(runner, "build_docker_command", fake_build_docker_command)
-    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps({"results": []}), stderr="")
-    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: completed)
+    _install_fake_popen(monkeypatch, json.dumps({"results": []}))
 
     run_validate(CASE_DIR, [{"id": "a1"}])
 
@@ -219,20 +261,16 @@ def test_run_validate_passes_attempts_json_via_subprocess_input_not_cmd(monkeypa
         lambda case_dir, **kwargs: ("lynceus-sandbox-abc", ["docker", "run", "--rm", "image"]),
     )
 
-    captured = {}
-
-    def fake_subprocess_run(cmd, **kwargs):
-        captured["cmd"] = cmd
-        captured["kwargs"] = kwargs
-        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps({"results": []}), stderr="")
-
-    monkeypatch.setattr(runner.subprocess, "run", fake_subprocess_run)
+    captured = _install_fake_popen(monkeypatch, json.dumps({"results": []}))
 
     attempts = [{"id": "a1"}, {"id": "a2"}]
     run_validate(CASE_DIR, attempts)
 
-    assert captured["kwargs"]["input"] == json.dumps(attempts)
+    # stdin: primera línea el token del vigilante, el resto el JSON de intentos.
+    token, _, body = captured["stdin"].written.partition("\n")
+    assert token and body == json.dumps(attempts)
     assert "a1" not in captured["cmd"] and "a2" not in captured["cmd"]
+    assert token not in " ".join(captured["cmd"])
 
 
 def test_run_validate_with_many_attempts_does_not_build_a_giant_argv(monkeypatch):
@@ -243,14 +281,7 @@ def test_run_validate_with_many_attempts_does_not_build_a_giant_argv(monkeypatch
     monkeypatch.setattr(runner, "_docker_available", lambda: True)
     monkeypatch.setattr(runner, "_image_exists", lambda image: True)
 
-    captured = {}
-
-    def fake_subprocess_run(cmd, **kwargs):
-        captured["cmd"] = cmd
-        captured["kwargs"] = kwargs
-        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps({"results": []}), stderr="")
-
-    monkeypatch.setattr(runner.subprocess, "run", fake_subprocess_run)
+    captured = _install_fake_popen(monkeypatch, json.dumps({"results": []}))
 
     attempts = [{"id": f"a{i}", "payload": "x" * 200} for i in range(500)]
     run_validate(CASE_DIR, attempts)
@@ -260,7 +291,7 @@ def test_run_validate_with_many_attempts_does_not_build_a_giant_argv(monkeypatch
     assert len(cmd_text) < 2_000  # el argv real ya no depende del número de intentos
     assert "-i" in captured["cmd"]
     assert "--attempts-stdin" in captured["cmd"]
-    assert captured["kwargs"]["input"] == json.dumps(attempts)
+    assert captured["stdin"].written.partition("\n")[2] == json.dumps(attempts)  # tras la línea del token
 
 
 def test_container_name_changes_between_calls():
