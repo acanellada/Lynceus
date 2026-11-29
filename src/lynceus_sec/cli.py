@@ -50,7 +50,12 @@ from lynceus_sec.cli_render import (
 from lynceus_sec.cli_sarif import build_sarif_report
 from lynceus_sec.core.metrics import compute_metrics
 from lynceus_sec.core.model import Finding, Label
-from lynceus_sec.core.surfaces import DEFAULT_SURFACES, SurfacesError, parse_surfaces
+from lynceus_sec.core.surfaces import (
+    CLI_DEFAULT_SURFACES,
+    DEFAULT_SURFACES,
+    SurfacesError,
+    parse_surfaces,
+)
 from lynceus_sec.report import CAPABILITY_EXPLANATION, CLASS_LABELS, group_findings
 from lynceus_sec.validator import build as build_mod
 from lynceus_sec.validator import clean as clean_mod
@@ -452,9 +457,9 @@ def scan(
         "por defecto se usa el sandbox y su propio intérprete.",
     ),
     surfaces: str = typer.Option(
-        ",".join(DEFAULT_SURFACES), "--surfaces",
-        help="Superficies MCP a atacar, separadas por comas: tools (por defecto). "
-        "Con el valor por defecto la salida no cambia.",
+        ",".join(CLI_DEFAULT_SURFACES), "--surfaces",
+        help="Superficies MCP a atacar, separadas por comas: tools y prompts (por defecto "
+        "tools,prompts). --surfaces tools mantiene el comportamiento anterior.",
     ),
     jobs: int = typer.Option(
         1, "--jobs",
@@ -737,9 +742,9 @@ def bench(
         "'real' (benchmark/real, servidores reales con CVE conocido).",
     ),
     surfaces: str = typer.Option(
-        ",".join(DEFAULT_SURFACES), "--surfaces",
-        help="Superficies MCP a atacar, separadas por comas: tools (por defecto). "
-        "Con el valor por defecto la salida no cambia.",
+        ",".join(CLI_DEFAULT_SURFACES), "--surfaces",
+        help="Superficies MCP a atacar, separadas por comas: tools y prompts (por defecto "
+        "tools,prompts). --surfaces tools mantiene el comportamiento anterior.",
     ),
     jobs: int = typer.Option(
         1, "--jobs",
@@ -762,7 +767,7 @@ def bench(
         _run_real_bench(console, normalized_classes, jobs=jobs, plain_mode=plain_mode, surfaces=surfaces_selected)
         return
 
-    # Con las superficies por defecto las llamadas son idénticas a las de siempre.
+    # Con solo tools (--surfaces tools) las llamadas son idénticas a las de siempre.
     surface_extra: dict = {} if surfaces_selected == DEFAULT_SURFACES else {"surfaces": surfaces_selected}
 
     combined_findings: list[Finding] = []

@@ -1,14 +1,21 @@
 """Superficies MCP que Lynceus puede atacar y la opción `--surfaces`.
 
-`tools` es la de siempre y el valor por defecto: con él, la salida de `scan`,
-`bench` y `bench --suite real` no cambia. `prompts` y `resources` se
-activan explícitamente.
+`tools` es la de siempre. Hay dos valores por defecto con significados distintos:
+
+- `DEFAULT_SURFACES` (solo `tools`) es el de la API: lo que hace `validate_case`
+  sin `surfaces` y el centinela de «no pasar `surfaces`». Con él la salida es la
+  de siempre.
+- `CLI_DEFAULT_SURFACES` (`tools,prompts`) es el de `--surfaces` en `scan` y
+  `bench`; `--surfaces tools` reproduce la salida anterior.
+
+`resources` aún no está implementada.
 """
 
 from __future__ import annotations
 
 ALL_SURFACES = ("tools", "prompts", "resources")
 DEFAULT_SURFACES = ("tools",)
+CLI_DEFAULT_SURFACES = ("tools", "prompts")
 
 # Superficies con ataque implementado. Pedir otra es un error claro, no un
 # no-op silencioso. Crece fase a fase.

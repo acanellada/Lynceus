@@ -106,6 +106,8 @@ Los tres casos anteriores están descritos en `benchmark/real/`, con el commit e
 
 Resultado global: precisión 1,00 y recall 1,00 (4 verdaderos positivos, 0 falsos positivos, 0 falsos negativos). El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Cinco versiones siguen siendo una muestra pequeña.
 
+Con las superficies por defecto (`tools,prompts`) la suite real da 5 verdaderos positivos, 0 falsos positivos y 0 falsos negativos: el quinto es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original; está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` el resultado es el de la tabla (4 verdaderos positivos). La comparación con Semgrep de arriba es sobre las tools de los 24 casos y no incluye los casos de prompts.
+
 ## Inicio rápido
 
 Requisitos: Python 3.12, [uv](https://docs.astral.sh/uv/) y Docker.
@@ -157,7 +159,7 @@ uv run lynceus bench --classes command_injection
 | `--classes` | `scan`, `bench` | Clase a incluir (repetible): `command_injection`, `path_traversal`, `ssrf`. Por defecto, las tres. |
 | `--json` | `scan` | Ruta donde escribir el informe en JSON (con `schema_version`). |
 | `--report` | `scan` | Ruta donde escribir el informe HTML autónomo, sin JavaScript ni recursos externos. |
-| `--surfaces` | `scan`, `bench` | Superficies MCP a atacar, separadas por comas. `tools` (por defecto) y `prompts` (ataca los argumentos de cada prompt con `prompts/get`, con los mismos oráculos); `resources` llegará después y, mientras tanto, se rechaza con un error. Con el valor por defecto la salida no cambia. |
+| `--surfaces` | `scan`, `bench` | Superficies MCP a atacar, separadas por comas. `tools` y `prompts` (ataca los argumentos de cada prompt con `prompts/get`, con los mismos oráculos). Por defecto `tools,prompts`; `--surfaces tools` mantiene el comportamiento anterior. `resources` llegará después y, mientras tanto, se rechaza con un error. |
 | `--plain` | `scan`, `bench` | Texto plano, sin colores ni emojis: estable para `grep` o CI. |
 | `--fs-root` | `scan` | Límite de sistema de ficheros para path traversal, bajo `/tmp`. Por defecto, `/tmp/lynceus-root`, que también es el directorio personal del servidor en el sandbox. |
 | `--entry` | `scan` | Fichero con el que arranca el servidor, relativo a la carpeta. Por defecto, `server.py`. |
@@ -182,6 +184,14 @@ Si un listado del servidor (tools, prompts...) se corta por los topes de paginac
 - `2`: error (argumentos o carpeta no válidos, o fallo del entorno de validación, por ejemplo, Docker no disponible).
 
 El formato se desactiva solo si existe la variable `NO_COLOR` o si la salida no es una terminal interactiva (al redirigirla a un fichero o a una tubería).
+
+## Cambios de comportamiento
+
+- **`scan` y `bench` prueban prompts por defecto.** `--surfaces` vale ahora `tools,prompts`. Para volver al comportamiento anterior (solo tools) usa `--surfaces tools`; con ese valor la salida es la de antes. `DEFAULT_SURFACES` de la API de librería sigue siendo solo `tools`.
+- **Un prompt vulnerable hace que `scan` salga con 1.** Un servidor con tools limpias y un prompt vulnerable salía antes con 0 y ahora sale con 1. Si tu pipeline depende de ese código, revisa los resultados nuevos o fija `--surfaces tools`.
+- **Alertas nuevas, no cambiadas.** Un hallazgo de prompt lleva `surface: "prompt"` y una huella SARIF distinta de la de una tool: las alertas ya abiertas de tools no se cierran ni se duplican.
+- **Más intentos.** Cada argumento de texto de cada prompt es un intento más; un servidor sin prompts no cuesta nada.
+- **Métricas del benchmark.** `lynceus bench` da 15 verdaderos positivos (12 con `--surfaces tools`) y `lynceus bench --suite real` da 5 (4 con `--surfaces tools`).
 
 ## Integración con CI
 

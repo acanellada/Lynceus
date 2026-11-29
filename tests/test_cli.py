@@ -128,7 +128,9 @@ def test_scan_fs_root_valid_value_is_passed_to_ptrav_validate_case(case_dir):
         )
 
     assert result.exit_code == 0
-    ptrav_mock.assert_called_once_with(case_dir, fs_root="/tmp/mi-limite", entry="server.py", pythonpath=[])
+    ptrav_mock.assert_called_once_with(
+        case_dir, fs_root="/tmp/mi-limite", entry="server.py", pythonpath=[], surfaces=("tools", "prompts"),
+    )
     assert "/tmp/mi-limite" in result.stdout
 
 
@@ -139,7 +141,9 @@ def test_scan_fs_root_defaults_to_lynceus_root(case_dir):
         result = runner.invoke(app, ["scan", str(case_dir), "--classes", "path_traversal", "--plain"])
 
     assert result.exit_code == 0
-    ptrav_mock.assert_called_once_with(case_dir, fs_root="/tmp/lynceus-root", entry="server.py", pythonpath=[])
+    ptrav_mock.assert_called_once_with(
+        case_dir, fs_root="/tmp/lynceus-root", entry="server.py", pythonpath=[], surfaces=("tools", "prompts"),
+    )
 
 
 # -- --entry / --pythonpath --------------------------------------------------
@@ -201,10 +205,10 @@ def test_scan_entry_and_pythonpath_are_forwarded_to_all_validators(case_dir):
         )
 
     assert result.exit_code == 0
-    cmdi_mock.assert_called_once_with(case_dir, entry="app/main.py", pythonpath=["lib"])
-    ssrf_mock.assert_called_once_with(case_dir, entry="app/main.py", pythonpath=["lib"])
+    cmdi_mock.assert_called_once_with(case_dir, entry="app/main.py", pythonpath=["lib"], surfaces=("tools", "prompts"))
+    ssrf_mock.assert_called_once_with(case_dir, entry="app/main.py", pythonpath=["lib"], surfaces=("tools", "prompts"))
     ptrav_mock.assert_called_once_with(
-        case_dir, fs_root="/tmp/lynceus-root", entry="app/main.py", pythonpath=["lib"]
+        case_dir, fs_root="/tmp/lynceus-root", entry="app/main.py", pythonpath=["lib"], surfaces=("tools", "prompts"),
     )
 
 
@@ -264,15 +268,15 @@ def test_scan_image_valid_is_forwarded_to_validators_with_fixed_server_python(ca
     assert result.exit_code == 0
     cmdi_mock.assert_called_once_with(
         case_dir, entry="server.py", pythonpath=[],
-        image="lynceus-target:abc123def456", server_python=TARGET_PYTHON,
+        image="lynceus-target:abc123def456", server_python=TARGET_PYTHON, surfaces=("tools", "prompts"),
     )
     ssrf_mock.assert_called_once_with(
         case_dir, entry="server.py", pythonpath=[],
-        image="lynceus-target:abc123def456", server_python=TARGET_PYTHON,
+        image="lynceus-target:abc123def456", server_python=TARGET_PYTHON, surfaces=("tools", "prompts"),
     )
     ptrav_mock.assert_called_once_with(
         case_dir, fs_root="/tmp/lynceus-root", entry="server.py", pythonpath=[],
-        image="lynceus-target:abc123def456", server_python=TARGET_PYTHON,
+        image="lynceus-target:abc123def456", server_python=TARGET_PYTHON, surfaces=("tools", "prompts"),
     )
     assert "lynceus-target:abc123def456" in result.stdout
 
@@ -286,7 +290,7 @@ def test_scan_without_image_does_not_forward_image_kwargs(case_dir):
         result = runner.invoke(app, ["scan", str(case_dir), "--classes", "command_injection", "--plain"])
 
     assert result.exit_code == 0
-    cmdi_mock.assert_called_once_with(case_dir, entry="server.py", pythonpath=[])
+    cmdi_mock.assert_called_once_with(case_dir, entry="server.py", pythonpath=[], surfaces=("tools", "prompts"))
     ptrav_mock.assert_not_called()
     ssrf_mock.assert_not_called()
 
@@ -932,7 +936,7 @@ def _empty_bench_result(class_name: str, vuln_class: VulnClass) -> BenchResult:
 
 
 def test_bench_renders_per_class_and_global_metrics_plain():
-    def fake_run_class_benchmark(class_name):
+    def fake_run_class_benchmark(class_name, **kwargs):
         return _empty_bench_result(class_name, CLASS_CONFIG[class_name]["vuln_class"])
 
     with patch("lynceus_sec.cli.run_class_benchmark", side_effect=fake_run_class_benchmark):
@@ -992,7 +996,7 @@ def test_scan_does_not_warn_when_jobs_fits_docker_cpus(case_dir):
 
 
 def test_bench_warns_when_jobs_exceeds_docker_cpus():
-    def fake_run_class_benchmark(class_name, jobs, ctx):
+    def fake_run_class_benchmark(class_name, jobs, ctx, **kwargs):
         return _empty_bench_result(class_name, CLASS_CONFIG[class_name]["vuln_class"])
 
     with patch("lynceus_sec.cli.parallel.docker_cpu_count", return_value=2), \
@@ -1038,7 +1042,7 @@ def test_bench_default_suite_is_current_and_never_touches_the_real_suite():
     invocar la orquestación de `real_bench`: ver CLAUDE.md, la suite actual
     no cambia."""
 
-    def fake_run_class_benchmark(class_name):
+    def fake_run_class_benchmark(class_name, **kwargs):
         return _empty_bench_result(class_name, CLASS_CONFIG[class_name]["vuln_class"])
 
     with patch("lynceus_sec.cli.run_class_benchmark", side_effect=fake_run_class_benchmark), \
@@ -1052,7 +1056,7 @@ def test_bench_default_suite_is_current_and_never_touches_the_real_suite():
 
 
 def test_bench_current_suite_renders_inconclusive_by_class_and_case():
-    def fake_run_class_benchmark(class_name):
+    def fake_run_class_benchmark(class_name, **kwargs):
         result = _empty_bench_result(class_name, CLASS_CONFIG[class_name]["vuln_class"])
         if class_name == "command_injection":
             result.inconclusive_by_case = {"cmdi-01": [{"tool": "t", "parameter": "p", "status": "inconclusive"}]}

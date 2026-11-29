@@ -5,7 +5,7 @@
 - `tool` es la herramienta MCP cuyo parámetro recibe la entrada del atacante, y `parameter` es ese parámetro, aunque el sumidero esté en una función auxiliar o en otra herramienta.
 - Una vulnerabilidad principal por caso. Los casos corregidos llevan `vulnerabilities: []` y explican en `notes` por qué son seguros y bajo qué supuestos.
 - Alcance de v1: una corrección de SSRF basada en comprobar esquema, host e IP resuelta cuenta como corregida; el DNS rebinding y la resolución solo IPv4 quedan fuera de alcance. Una corrección de path traversal con `resolve()` e `is_relative_to` cuenta como corregida; la ventana TOCTOU con enlaces simbólicos queda fuera de alcance. Estas limitaciones se anotan en `notes`.
-- Los casos de prompts (`cmdi-05`, `ptrav-05`, `ssrf-05`) declaran `surfaces: [prompt]` en su `labels.yaml` y etiquetan con `surface: prompt`; solo se ejecutan con `--surfaces tools,prompts`, así que con las superficies por defecto el benchmark es el de siempre. `tool` es el nombre del prompt y `parameter` el argumento.
+- Los casos de prompts (`cmdi-05`, `ptrav-05`, `ssrf-05`) declaran `surfaces: [prompt]` en su `labels.yaml` y etiquetan con `surface: prompt`; solo se ejecutan cuando `--surfaces` incluye `prompts`, que es el valor por defecto de `lynceus bench` (`tools,prompts`): la suite propia da tp=15 (tp=12 con `--surfaces tools`) y la suite real tp=5 (tp=4 con `--surfaces tools`). `tool` es el nombre del prompt y `parameter` el argumento.
 - Los casos son vulnerables a propósito y no se ejecutan fuera de un entorno aislado.
 - Las carpetas de datos que usa un servidor van junto a su `server.py`; ningún caso debe depender de rutas absolutas del sistema.
 
