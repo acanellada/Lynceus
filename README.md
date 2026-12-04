@@ -47,16 +47,18 @@ Las herramientas y los parámetros se descubren con `list_tools`, como con cualq
 
 ## Resultados
 
-Benchmark propio de 24 casos (8 por clase, 4 vulnerables y 4 corregidos), comparando reglas taint de Semgrep con la validación dinámica:
+Benchmark propio de 30 casos: 10 por clase, 5 vulnerables y 5 corregidos. 24 son casos de tools (8 por clase) y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=15 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 24 casos de tools, da **tp=12 fp=0 fn=0**.
+
+Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0; la de validación dinámica es la de esta versión con `--surfaces tools`:
 
 | Clase | Reglas de Semgrep (precisión / recall) | Validación dinámica (precisión / recall) |
 |---|---|---|
-| Inyección de comandos | 1,00 / 0,25 | 1,00 / 0,75 |
+| Inyección de comandos | 1,00 / 0,25 | 1,00 / 1,00 |
 | Path traversal | 0,75 / 0,75 | 1,00 / 1,00 |
 | SSRF | 0,67 / 0,50 | 1,00 / 1,00 |
-| **Global** | **0,75 / 0,50** | **1,00 / 0,92** |
+| **Global** | **0,75 / 0,50** | **1,00 / 1,00** |
 
-El único falso negativo de la validación dinámica es un caso inconcluso por su entorno (`cmdi-03`). **Cautela:** los casos los escribió un agente de código y ya se han usado durante el desarrollo, así que estas cifras no son una medida independiente. El detalle, la metodología y las limitaciones están en [`docs/landscape.md`](docs/landscape.md).
+Un caso, `cmdi-02-vulnerable`, sigue teniendo un intento inconcluso conocido (no cuenta como falso negativo porque el caso se confirma con otras técnicas). La versión 0.1.0 daba recall 0,92 en estos 24 casos porque `cmdi-03` salía inconcluso por su entorno; ya es reproducible en el sandbox. **Cautela:** los casos los escribió un agente de código y ya se han usado durante el desarrollo, así que estas cifras no son una medida independiente. El detalle, la metodología y las limitaciones están en [`docs/landscape.md`](docs/landscape.md).
 
 ### Primer servidor real: CVE-2026-7400
 
@@ -94,7 +96,7 @@ Con este caso, Lynceus ha reproducido una vulnerabilidad real de cada una de sus
 
 ### Medición sobre casos reales
 
-Los tres casos anteriores están descritos en `benchmark/real/`, con el commit exacto de cada versión y la URL de su aviso público. El resultado esperado se toma del aviso y del código, nunca de la salida de Lynceus. Se ejecutan con `lynceus bench --suite real`.
+Los tres casos anteriores están descritos en `benchmark/real/`, con el commit exacto de cada versión y la URL de su aviso público. El resultado esperado se toma del aviso y del código, nunca de la salida de Lynceus. Se ejecutan con `lynceus bench --suite real`. La tabla es la de las tools (`--surfaces tools`); con las superficies por defecto se añade un hallazgo, descrito debajo.
 
 | Caso | Versión | Esperado | Obtenido | Resultado |
 |---|---|---|---|---|
@@ -104,9 +106,9 @@ Los tres casos anteriores están descritos en `benchmark/real/`, con el commit e
 | `mcp-server-fetch` (issue #4838) | Vulnerable | `fetch` | `fetch` | Correcto |
 | `mcp-server-fetch` (issue #4838) | Corregida | — | — | Correcto |
 
-Resultado global: precisión 1,00 y recall 1,00 (4 verdaderos positivos, 0 falsos positivos, 0 falsos negativos). El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Cinco versiones siguen siendo una muestra pequeña.
+Resultado global con `--surfaces tools`: precisión 1,00 y recall 1,00 (4 verdaderos positivos, 0 falsos positivos, 0 falsos negativos). El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Cinco versiones siguen siendo una muestra pequeña.
 
-Con las superficies por defecto (`tools,prompts`) la suite real da 5 verdaderos positivos, 0 falsos positivos y 0 falsos negativos: el quinto es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original; está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` el resultado es el de la tabla (4 verdaderos positivos). La comparación con Semgrep de arriba es sobre las tools de los 24 casos y no incluye los casos de prompts.
+Con las superficies por defecto (`tools,prompts`) la suite real da **tp=5 fp=0 fn=0**: el quinto es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original; está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` el resultado es el de la tabla (**tp=4 fp=0 fn=0**).
 
 ## Inicio rápido
 
