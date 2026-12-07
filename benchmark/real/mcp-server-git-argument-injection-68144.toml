@@ -19,18 +19,18 @@
 # Versiones: vulnerable = tag 2025.11.25; corregida = tag 2025.12.18. Las
 # dependencias se resuelven a la fecha de cada tag.
 #
-# `expected` sale del aviso y del código del commit, no de ejecutar Lynceus:
-#   - git_diff / target: el aviso la nombra y el código hace
-#     `repo.git.diff(f"--unified={n}", target)` sin validar `target`. Lynceus
-#     la confirma con `--output=<canario>` (`argument_injection_output`).
-#   - git_checkout / branch_name: el aviso también la nombra (el código hace
-#     `repo.git.checkout(branch_name)`), pero queda `out_of_scope`. Ejecutando la
-#     función en el sandbox, `-f` descarta cambios locales, `-b<rama>` crea y
-#     cambia de rama, `--orphan=` y `--detach` mueven HEAD y
-#     `--pathspec-from-file=<fichero>` lee ese fichero y lo vuelca en el error;
-#     `--output` no existe en `git checkout`, así que no se crea ningún fichero.
-#     Ningún oráculo actual lo observa (el de comandos busca un fichero canario;
-#     el de lectura no envía opciones). No se oculta: se declara y se cuenta.
+# `expected` sale del aviso y del código del commit, no de ejecutar Lynceus. El
+# aviso nombra las dos tools:
+#   - git_diff / target: el código hace `repo.git.diff(f"--unified={n}", target)`
+#     sin validar `target`. Lynceus la confirma con `--output=<canario>`
+#     (`argument_injection_output`): git crea el fichero.
+#   - git_checkout / branch_name: el código hace `repo.git.checkout(branch_name)`.
+#     Lynceus la confirma por LECTURA de ficheros, con `--pathspec-from-file=<canario>`:
+#     git lee el fichero y repite sus líneas en el error, y el contenido del
+#     canario aparece en la respuesta (sin el del señuelo). `--output` no existe en
+#     `git checkout`. Los demás efectos de la inyección (`-f` descarta cambios
+#     locales, `-b<rama>` crea una rama, `--orphan=` y `--detach` mueven HEAD) siguen
+#     sin oráculo: Lynceus no los valida; la entrada se confirma solo por la lectura.
 #
 # `[run]`: todas las tools exigen un `repo_path` que sea un repositorio git, así
 # que se fija en todas (`tool = "*"`, destacado en el informe: ese parámetro no
@@ -65,7 +65,7 @@ commit = "0155af3069fb6d593165037a28703cb3a595cf67"
 resolve_date = "2025-11-25"
 expected = [
     { tool = "git_diff", parameter = "target" },
-    { tool = "git_checkout", parameter = "branch_name", out_of_scope = "El aviso nombra git_checkout, pero sus efectos (descartar cambios con -f, mover HEAD, leer ficheros en el error con --pathspec-from-file) no crean ningún canario ni devuelven contenido que un oráculo actual compruebe" },
+    { tool = "git_checkout", parameter = "branch_name" },
 ]
 
 [[versions]]

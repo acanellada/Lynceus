@@ -137,13 +137,16 @@ def test_the_counter_ignores_versions_that_could_not_run(monkeypatch, tmp_path):
     assert real_bench._assemble_real_result([ok, broken]).out_of_scope == real_bench._assemble_real_result([ok]).out_of_scope
 
 
-def test_the_shipped_manifests_declare_the_git_checkout_entry_with_a_reason():
+def test_the_shipped_git_manifest_expects_git_checkout_in_scope_and_none_is_out_of_scope():
     manifests = {m.id: m for m in load_real_manifests()}
     git = manifests["mcp-server-git-argument-injection-68144"]
-    entries = {(e.tool, e.parameter): e for e in git.versions[0].expected}
-    assert entries[("git_diff", "target")].out_of_scope is None
-    assert len(entries[("git_checkout", "branch_name")].out_of_scope) > 20
+    assert [(e.tool, e.parameter, e.out_of_scope) for e in git.versions[0].expected] == [
+        ("git_diff", "target", None),
+        ("git_checkout", "branch_name", None),  # confirmada por lectura de ficheros (--pathspec-from-file)
+    ]
     assert git.versions[1].expected == []
+    # Ninguna entrada de la suite real está hoy fuera de alcance (el mecanismo sigue disponible).
+    assert all(e.out_of_scope is None for m in manifests.values() for v in m.versions for e in v.expected)
 
 
 # -- la salida del bench ---------------------------------------------------------------------------
