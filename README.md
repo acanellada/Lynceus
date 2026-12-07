@@ -96,19 +96,25 @@ Con este caso, Lynceus ha reproducido una vulnerabilidad real de cada una de sus
 
 ### Medición sobre casos reales
 
-Los tres casos anteriores están descritos en `benchmark/real/`, con el commit exacto de cada versión y la URL de su aviso público. El resultado esperado se toma del aviso y del código, nunca de la salida de Lynceus. Se ejecutan con `lynceus bench --suite real`. La tabla es la de las tools (`--surfaces tools`); con las superficies por defecto se añade un hallazgo, descrito debajo.
+La suite real son cinco manifiestos (nueve versiones) en `benchmark/real/`, con el commit exacto de cada versión y la URL de su aviso público: los tres servidores de arriba, `mcp-server-git` (CVE-2025-68144) y `meta-ads-mcp` (CVE-2026-54549). El resultado esperado se toma del aviso y del código, nunca de la salida de Lynceus. Se ejecutan con `lynceus bench --suite real`; esta es la tabla de la ejecución con los valores por defecto (`--surfaces tools,prompts`).
 
 | Caso | Versión | Esperado | Obtenido | Resultado |
 |---|---|---|---|---|
 | CVE-2026-7400 | Vulnerable | `read_file_tool`, `write_file_tool` | `read_file_tool`, `write_file_tool` | Correcto |
 | CVE-2026-7400 | Corregida | — | — | Correcto |
 | CVE-2026-7812 | Vulnerable | `git_operation` | `git_operation` | Correcto |
-| `mcp-server-fetch` (issue #4838) | Vulnerable | `fetch` | `fetch` | Correcto |
+| `mcp-server-fetch` (issue #4838) | Vulnerable | `fetch`, prompt `fetch` | `fetch`, prompt `fetch` | Correcto |
 | `mcp-server-fetch` (issue #4838) | Corregida | — | — | Correcto |
+| CVE-2025-68144 (`mcp-server-git`) | Vulnerable | `git_diff` (`target`) | `git_diff` (`target`) | Correcto |
+| CVE-2025-68144 (`mcp-server-git`) | Corregida | — | — | Correcto |
+| CVE-2026-54549 (`meta-ads-mcp`) | Vulnerable | `upload_ad_image` (`image_url`) | `upload_ad_image` (`image_url`) | Correcto |
+| CVE-2026-54549 (`meta-ads-mcp`) | Corregida | — | — | Correcto |
 
-Resultado global con `--surfaces tools`: precisión 1,00 y recall 1,00 (4 verdaderos positivos, 0 falsos positivos, 0 falsos negativos). El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Cinco versiones siguen siendo una muestra pequeña.
+Resultado global: **tp=7 fp=0 fn=0** (precisión 1,00 y recall 1,00): inyección de comandos 2, path traversal 2 y SSRF 3. El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Nueve versiones siguen siendo una muestra pequeña.
 
-Con las superficies por defecto (`tools,prompts`) la suite real da **tp=5 fp=0 fn=0**: el quinto es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original (el CVE-2026-104120 tampoco lo menciona); está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` el resultado es el de la tabla (**tp=4 fp=0 fn=0**).
+- **El prompt `fetch`.** El séptimo es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original (el CVE-2026-104120 tampoco lo menciona); está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` no se ataca el prompt y esa entrada no cuenta.
+- **Fuera de alcance: 1.** El aviso de CVE-2025-68144 nombra también `git_checkout` (`branch_name`), pero ningún oráculo actual ve sus efectos (descartar cambios locales, mover HEAD, leer un fichero a través del mensaje de error). El manifiesto lo declara con `out_of_scope = "<motivo>"`: queda fuera de tp, fn y fp, se muestra por versión y en el contador `fuera de alcance: 1 (git_checkout/branch_name)` junto al `Global`, y el bench avisa si algún día se confirma. Los otros avisos de `mcp-server-git` (CVE-2026-27735 y CVE-2025-68145) no están en la suite porque necesitan oráculos que no existen.
+- **Configuración de ejecución.** `mcp-server-git` y `meta-ads-mcp` solo son alcanzables con la tabla `[run]` de su manifiesto (`repo_path` fijado y un repositorio de fixture; `access_token` ficticio): ver «Configuración de ejecución del servidor».
 
 ## Inicio rápido
 
@@ -221,7 +227,7 @@ El formato se desactiva solo si existe la variable `NO_COLOR` o si la salida no 
 - **Alertas nuevas, no cambiadas.** Un hallazgo de prompt lleva `surface: "prompt"` y una huella SARIF distinta de la de una tool: las alertas ya abiertas de tools no se cierran ni se duplican.
 - **Más intentos.** Cada argumento de texto de cada prompt es un intento más; un servidor sin prompts no cuesta nada.
 - **Parámetros de texto opcionales.** Se atacan también los parámetros de texto que el esquema de la tool declara como opcionales o de forma indirecta: `Optional[str]` / `str | None` (`anyOf` o `oneOf` con una rama `string`), `type: ["string", "null"]` y un `$ref` local que resuelve a texto. Antes solo se atacaban los de `type: "string"`, así que un `image_url: str | None = None` quedaba sin probar. Los `enum` y los arrays de cadenas siguen sin atacarse. Un servidor con muchos parámetros opcionales de texto genera más intentos (y tarda más) y puede revelar hallazgos que antes no veía; las dos suites del repositorio no cambian de resultado.
-- **Métricas del benchmark.** `lynceus bench` da 17 verdaderos positivos (14 con `--surfaces tools`) y `lynceus bench --suite real` da 5 (4 con `--surfaces tools`).
+- **Métricas del benchmark.** `lynceus bench` da 17 verdaderos positivos (14 con `--surfaces tools`) y `lynceus bench --suite real` da 7 con los valores por defecto (uno de ellos, el prompt `fetch`, solo con `prompts`).
 
 ## Integración con CI
 

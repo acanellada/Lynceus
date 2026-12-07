@@ -1,0 +1,57 @@
+# pipeboard-co/meta-ads-mcp — CVE-2026-54549, SSRF en `upload_ad_image`.
+#
+# Aviso (GHSA-45gf-fjxp-cjpq, publicado por el propio proyecto): la tool
+# `upload_ad_image` pasa el parámetro `image_url`, controlado por quien llama, a
+# un cliente HTTP con redirecciones sin validar esquema, host ni dirección IP, de
+# modo que alcanza loopback, redes privadas y los endpoints de metadatos de la
+# nube. La corrección (commit 7d99263, versión 1.0.115, con
+# `tests/test_ssrf_url_validation.py`) rechaza los destinos que no resuelven a
+# una dirección pública.
+#
+# Versiones: vulnerable = 95e8527, el padre del commit de la corrección
+# (`pyproject.toml` dice 1.0.114; el aviso habla de la 1.0.113); corregida =
+# 7d99263. Se fija `resolve_date` (2026-06-05, la fecha de la corrección) en las
+# dos para resolver las mismas dependencias que se midieron.
+#
+# `expected` sale del aviso y del código, no de ejecutar Lynceus: el aviso nombra
+# `upload_ad_image` e `image_url` y el código del commit vulnerable descarga esa URL
+# sin ninguna guarda.
+#
+# Dos condiciones para que Lynceus pueda llegar ahí:
+#   - Sin token, `upload_ad_image` responde «Authentication Required» antes de
+#     usar `image_url`. Todas las tools (35 de 37) aceptan `access_token` como
+#     parámetro, así que se fija con un valor ficticio (`DUMMY...`) en todas
+#     (`tool = "*"`, destacado en el informe: ese parámetro no se ataca).
+#   - `image_url` es un `Optional[str]` (`anyOf` con `string` y `null`): Lynceus
+#     solo lo ataca desde que reconoce los parámetros de texto opcionales.
+#
+# El servidor expone además la plantilla de resource `meta-ads://images/{resource_id}`
+# y ningún prompt; `resources` todavía no se ataca.
+
+id = "meta-ads-mcp-ssrf-54549"
+cve = "CVE-2026-54549"
+advisory = "https://github.com/advisories/GHSA-45gf-fjxp-cjpq"
+class = "ssrf"
+repo = "https://github.com/pipeboard-co/meta-ads-mcp"
+requirements = "requirements.txt"
+entry = "meta_ads_mcp/__main__.py"
+pythonpath = ["."]
+
+[run]
+
+[[run.fixed]]
+tool = "*"
+parameter = "access_token"
+value = "DUMMY-meta-access-token"
+
+[[versions]]
+label = "vulnerable"
+commit = "95e852793b7ff8604a8132e85d5facd08c91a36e"
+resolve_date = "2026-06-05"
+expected = [{ tool = "upload_ad_image", parameter = "image_url" }]
+
+[[versions]]
+label = "fixed"
+commit = "7d9926336bbdac6285a988d043c4ccfe126c94c5"
+resolve_date = "2026-06-05"
+expected = []

@@ -50,6 +50,12 @@ class RealVersionResult:
     tp: int = 0
     fp: int = 0
     fn: int = 0
+    # Entradas de `expected` que el aviso nombra pero ningún oráculo actual
+    # puede confirmar (`out_of_scope` en el manifiesto): `(clave, motivo)`.
+    # Quedan fuera de tp/fn/fp; si Lynceus llega a confirmar una, su clave
+    # aparece en `out_of_scope_confirmed` (y el bench avisa).
+    out_of_scope: list[tuple[tuple[str, ...], str]] = field(default_factory=list)
+    out_of_scope_confirmed: list[tuple[str, ...]] = field(default_factory=list)
 
     @property
     def case_id(self) -> str:
@@ -63,6 +69,16 @@ class RealBenchResult:
     inconclusive_by_class: dict[str, int]
     inconclusive_by_case: dict[str, int]
     errored: list[RealVersionResult] = field(default_factory=list)
+
+    @property
+    def out_of_scope(self) -> list[tuple[RealVersionResult, tuple[str, ...], str]]:
+        """Todas las entradas fuera de alcance de las versiones que se pudieron
+        ejecutar: `(versión, clave, motivo)`. Es lo que cuenta el contador del bench."""
+        return [
+            (result, key, reason)
+            for result in self.version_results if result.error is None
+            for key, reason in result.out_of_scope
+        ]
 
 
 OnCaseStart = Callable[[str], None]
@@ -105,10 +121,11 @@ def _run_one_version(
     # prompt sin `--surfaces prompts`) no se puede echar en falta: igual que los
     # casos de prompts del benchmark propio, solo cuenta con la superficie activa.
     enabled = enabled_finding_surfaces(surfaces)
-    expected = [item.key for item in version.expected if item.surface in enabled]
+    expected = [item.key for item in version.expected if item.surface in enabled and not item.out_of_scope]
+    out_of_scope = [(item.key, item.out_of_scope) for item in version.expected if item.surface in enabled and item.out_of_scope]
     result = RealVersionResult(
         manifest_id=manifest.id, cve=manifest.cve, vuln_class=manifest.vuln_class,
-        label=version.label, expected=expected,
+        label=version.label, expected=expected, out_of_scope=out_of_scope,
     )
 
     try:
@@ -151,7 +168,12 @@ def _run_one_version(
         result.error = str(exc)
         return result
 
-    result.tp, result.fp, result.fn = compare_expected(result.expected, result.found)
+    # Un hallazgo en una entrada fuera de alcance no es un falso positivo ni un
+    # verdadero positivo: se aparta de la comparación y se avisa aparte.
+    out_of_scope_keys = {key for key, _reason in result.out_of_scope}
+    result.out_of_scope_confirmed = sorted(set(result.found) & out_of_scope_keys)
+    scored = [key for key in result.found if key not in out_of_scope_keys]
+    result.tp, result.fp, result.fn = compare_expected(result.expected, scored)
     return result
 
 

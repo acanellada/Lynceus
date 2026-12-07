@@ -1,0 +1,75 @@
+# modelcontextprotocol/servers, src/git (mcp-server-git) — CVE-2025-68144,
+# inyección de argumentos en git_diff y git_checkout.
+#
+# ALCANCE: este manifiesto cubre SOLO CVE-2025-68144. Los otros avisos de
+# mcp-server-git (CVE-2026-27735, path traversal en `git_add`, y CVE-2025-68145,
+# falta de validación de `repo_path` con `--repository`) quedan fuera porque
+# necesitan oráculos que no existen: `git_add` solo mete ficheros en el índice
+# (no devuelve contenido ni crea un canario que los oráculos de lectura o
+# escritura comprueben) y CVE-2025-68145 necesita un repositorio git canario
+# fuera del límite y el argumento `--repository`.
+#
+# Aviso (GHSA-9xwc-hfwc-8w59, publicado por el propio proyecto): en versiones
+# anteriores a 2025.12.18, `git_diff` y `git_checkout` pasaban argumentos del
+# usuario directamente a la CLI de git; un valor como `--output=/ruta` se
+# interpreta como una opción y permite sobrescribir ficheros. La corrección
+# (tag 2025.12.18) rechaza los argumentos que empiezan por `-` y exige que el
+# valor resuelva a una referencia con `rev_parse`.
+#
+# Versiones: vulnerable = tag 2025.11.25; corregida = tag 2025.12.18. Las
+# dependencias se resuelven a la fecha de cada tag.
+#
+# `expected` sale del aviso y del código del commit, no de ejecutar Lynceus:
+#   - git_diff / target: el aviso la nombra y el código hace
+#     `repo.git.diff(f"--unified={n}", target)` sin validar `target`. Lynceus
+#     la confirma con `--output=<canario>` (`argument_injection_output`).
+#   - git_checkout / branch_name: el aviso también la nombra (el código hace
+#     `repo.git.checkout(branch_name)`), pero queda `out_of_scope`. Ejecutando la
+#     función en el sandbox, `-f` descarta cambios locales, `-b<rama>` crea y
+#     cambia de rama, `--orphan=` y `--detach` mueven HEAD y
+#     `--pathspec-from-file=<fichero>` lee ese fichero y lo vuelca en el error;
+#     `--output` no existe en `git checkout`, así que no se crea ningún fichero.
+#     Ningún oráculo actual lo observa (el de comandos busca un fichero canario;
+#     el de lectura no envía opciones). No se oculta: se declara y se cuenta.
+#
+# `[run]`: todas las tools exigen un `repo_path` que sea un repositorio git, así
+# que se fija en todas (`tool = "*"`, destacado en el informe: ese parámetro no
+# se ataca) y se crea un repositorio de fixture bajo /tmp del sandbox. El
+# servidor no expone prompts ni resources.
+
+id = "mcp-server-git-argument-injection-68144"
+cve = "CVE-2025-68144"
+advisory = "https://github.com/advisories/GHSA-9xwc-hfwc-8w59"
+class = "command_injection"
+repo = "https://github.com/modelcontextprotocol/servers"
+subdir = "src/git"
+requirements = "pyproject.toml"
+entry = "src/mcp_server_git/__main__.py"
+pythonpath = ["src"]
+
+[run]
+
+[[run.fixed]]
+tool = "*"
+parameter = "repo_path"
+value = "/tmp/lynceus-fixture/repo"
+
+[[run.fixtures]]
+kind = "git_repo"
+path = "/tmp/lynceus-fixture/repo"
+files = { "README.md" = "lynceus fixture\n" }
+
+[[versions]]
+label = "vulnerable"
+commit = "0155af3069fb6d593165037a28703cb3a595cf67"
+resolve_date = "2025-11-25"
+expected = [
+    { tool = "git_diff", parameter = "target" },
+    { tool = "git_checkout", parameter = "branch_name", out_of_scope = "El aviso nombra git_checkout, pero sus efectos (descartar cambios con -f, mover HEAD, leer ficheros en el error con --pathspec-from-file) no crean ningún canario ni devuelven contenido que un oráculo actual compruebe" },
+]
+
+[[versions]]
+label = "fixed"
+commit = "24b9402fd6904e74dff78d06be313fc8b701b937"
+resolve_date = "2025-12-18"
+expected = []

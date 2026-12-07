@@ -565,6 +565,12 @@ def render_metrics_table(
     console.print(table)
 
 
+def _key_label(key: tuple[str, ...]) -> str:
+    """`tool/parametro` (con `prompt:` delante si es un prompt) de una clave de `expected`."""
+    tool, parameter, *surface = key
+    return f"{sanitize_untrusted(surface_label(surface[0] if surface else None, tool))}/{sanitize_untrusted(parameter)}"
+
+
 def _real_result_label(result) -> str:
     if result.error:
         return "ERROR"
@@ -575,6 +581,56 @@ def _real_result_label(result) -> str:
     if result.fn:
         return "FN"
     return "OK"
+
+
+def _out_of_scope_suffix(result) -> str:
+    """` fuera_de_alcance=tool/param (motivo)` por versión; vacío si no hay."""
+    entries = getattr(result, "out_of_scope", None)
+    if not entries:
+        return ""
+    return " fuera_de_alcance=" + "; ".join(
+        f"{_key_label(key)} ({sanitize_untrusted(reason)})" for key, reason in entries
+    )
+
+
+def render_out_of_scope(console: Console, out_of_scope: list, *, plain: bool) -> None:
+    """El contador junto al `Global` de la suite real: cuántas entradas de
+    `expected` están fuera de alcance (el aviso las nombra, ningún oráculo actual
+    las ve), para que el recall no parezca más completo de lo que es. Si Lynceus
+    llegó a confirmar alguna, un aviso aparte con su reproducción. `out_of_scope`
+    es `RealBenchResult.out_of_scope`: `(versión, clave, motivo)`."""
+    if not out_of_scope:
+        return
+    names = ", ".join(dict.fromkeys(_key_label(key) for _result, key, _reason in out_of_scope))
+    counter = f"fuera de alcance: {len(out_of_scope)} ({names})"
+    confirmed = [
+        (result, key, reason) for result, key, reason in out_of_scope if key in result.out_of_scope_confirmed
+    ]
+    warnings: list[str] = []
+    for result, key, reason in confirmed:
+        warnings.append(
+            f"[real] AVISO: {_key_label(key)} (versión {sanitize_untrusted(result.label)}, "
+            f"cve={sanitize_untrusted(result.cve) or '-'}) estaba fuera de alcance («{sanitize_untrusted(reason)}») "
+            "y Lynceus lo ha confirmado: pásalo a `expected` (sin `out_of_scope`)."
+        )
+        for finding in result.findings:
+            if (finding.tool, finding.parameter) == key[:2] and finding_surface_matches(finding, key):
+                for call in format_calls(finding.reproduction):
+                    warnings.append(f"    reproduccion={sanitize_untrusted(call)}")
+                break
+    if plain:
+        console.print(counter)
+        for line in warnings:
+            console.print(line)
+        return
+    console.print(Text(f"🚧 {counter}", style=f"bold {YELLOW}"))
+    if warnings:
+        console.print(Panel(Text("\n".join(warnings)), title=Text("⚠️  Fuera de alcance, confirmado", style=f"bold {YELLOW}"), border_style=YELLOW))
+
+
+def finding_surface_matches(finding, key: tuple[str, ...]) -> bool:
+    """¿El hallazgo es de la superficie de `key` (`(tool, parameter[, surface])`)?"""
+    return finding.surface == (key[2] if len(key) > 2 else None)
 
 
 def render_real_versions_table(console: Console, results: list, *, plain: bool) -> None:
@@ -605,6 +661,7 @@ def render_real_versions_table(console: Console, results: list, *, plain: bool) 
                 f"imagen={result.image_tag or '-'} esperado={_pairs(result.expected)} "
                 f"obtenido={_pairs(result.found)} resultado={_real_result_label(result)}"
                 + (f" error={sanitize_untrusted(result.error)}" if result.error else "")
+                + _out_of_scope_suffix(result)
             )
         return
 
@@ -615,18 +672,24 @@ def render_real_versions_table(console: Console, results: list, *, plain: bool) 
     table.add_column("Imagen")
     table.add_column("Esperado")
     table.add_column("Obtenido")
+    show_out_of_scope = any(getattr(result, "out_of_scope", None) for result in results)
+    if show_out_of_scope:
+        table.add_column("Fuera de alcance")
     table.add_column("Resultado")
     for result in results:
         label = _real_result_label(result)
         style = GREEN if label == "OK" else RED
-        table.add_row(
+        cells = [
             Text(sanitize_untrusted(result.cve) or "—"),
             Text(sanitize_untrusted(result.label)),
             Text(result.image_tag or "—"),
             Text(_pairs(result.expected)),
             Text(_pairs(result.found)),
-            Text(label, style=f"bold {style}"),
-        )
+        ]
+        if show_out_of_scope:
+            cells.append(Text(", ".join(_key_label(key) for key, _reason in getattr(result, "out_of_scope", [])) or "—"))
+        cells.append(Text(label, style=f"bold {style}"))
+        table.add_row(*cells)
     console.print(table)
 
 
@@ -894,7 +957,7 @@ def render_unexpected_real_findings(console: Console, results: list, *, plain: b
     (lo normal con las superficies por defecto)."""
     lines: list[str] = []
     for result in results:
-        expected = set(result.expected)
+        expected = set(result.expected) | {key for key, _reason in getattr(result, "out_of_scope", [])}
         shown: set[tuple] = set()
         for finding in result.findings:
             key = (finding.tool, finding.parameter) if finding.surface is None else (

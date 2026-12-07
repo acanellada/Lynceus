@@ -38,6 +38,7 @@ from lynceus_sec.cli_render import (
     render_inconclusive,
     render_inconclusive_counts,
     render_metrics_table,
+    render_out_of_scope,
     render_positive_controls,
     render_real_versions_table,
     render_report_paths,
@@ -322,6 +323,7 @@ def _run_real_bench(
     ]
     rows.append(("Global", result.metrics))
     render_metrics_table(console, rows, plain=plain_mode)
+    render_out_of_scope(console, result.out_of_scope, plain=plain_mode)
     render_inconclusive_counts(
         console, by_class=result.inconclusive_by_class, by_case=result.inconclusive_by_case, plain=plain_mode,
     )

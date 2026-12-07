@@ -7,7 +7,11 @@ commit, nunca de ejecutar Lynceus: comparar contra la propia herramienta que
 se evalúa sería circular. Si el aviso nombra una herramienta que Lynceus no
 puede confirmar (p. ej. una escritura, que su oráculo de path traversal no
 lee de vuelta), ese hallazgo se incluye igual en `expected` y aparecerá como
-falso negativo: el resultado correcto, no uno que haya que ocultar.
+falso negativo: el resultado correcto, no uno que haya que ocultar. La única
+salida es `out_of_scope = "<motivo>"` en esa entrada, para lo que el aviso
+nombra pero ningún oráculo actual puede ver: queda fuera de tp/fn/fp, pero se
+muestra por versión y en un contador junto al `Global` del bench, y avisa si
+Lynceus llega a confirmarla. El motivo es obligatorio y va en el propio campo.
 
 No todo fallo real tiene un CVE asignado (puede quedarse en un issue o un
 GHSA sin número de CVE); por eso `cve` es opcional y `advisory` es el único
@@ -80,6 +84,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REAL = ROOT / "benchmark" / "real"
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+MAX_OUT_OF_SCOPE_REASON = 300
 
 
 def _as_relative(value: str, field_name: str) -> str:
@@ -106,6 +111,25 @@ class ExpectedFinding(BaseModel):
     # no nombra; se explica en un comentario junto a la entrada).
     source: Literal["advisory", "code-review"] | None = None
 
+    # El aviso nombra esta entrada, pero ningún oráculo actual de Lynceus puede
+    # confirmarla. El valor es el motivo (obligatorio, una línea): la entrada
+    # queda fuera de tp/fn/fp, se muestra en el bench y avisa si se confirma.
+    out_of_scope: str | None = None
+
+    @field_validator("out_of_scope")
+    @classmethod
+    def _validate_out_of_scope(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        reason = value.strip()
+        if not reason:
+            raise ValueError("out_of_scope necesita un motivo: el propio valor es la explicación, no un booleano")
+        if len(reason) > MAX_OUT_OF_SCOPE_REASON or any(not ch.isprintable() for ch in reason):
+            raise ValueError(
+                f"el motivo de out_of_scope debe ser una línea de texto de como mucho {MAX_OUT_OF_SCOPE_REASON} caracteres"
+            )
+        return reason
+
     @property
     def key(self) -> tuple[str, ...]:
         """`(tool, parameter)`; con la superficie al final si no es una tool
@@ -122,6 +146,13 @@ class RealVersion(BaseModel):
     expected: list[ExpectedFinding] = Field(default_factory=list)
     # Sustituye al `[run]` del manifiesto (no se mezclan) en esta versión.
     run: RunConfig | None = None
+
+    @model_validator(mode="after")
+    def _validate_expected_keys(self) -> RealVersion:
+        keys = [item.key for item in self.expected]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"entradas duplicadas en expected de la versión {self.label!r}: una entrada no puede estar a la vez dentro y fuera de alcance")
+        return self
 
     @field_validator("commit")
     @classmethod

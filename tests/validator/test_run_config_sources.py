@@ -77,8 +77,14 @@ def test_manifest_toml_supports_run_and_versions_run(tmp_path):
     assert manifest.run_config_for(manifest.versions[1]).args == ["--token", "DUMMY-2"]
 
 
-def test_the_shipped_real_manifests_still_load_without_a_run_table():
-    assert all(m.run is None and all(v.run is None for v in m.versions) for m in load_real_manifests())
+def test_only_the_manifests_that_need_it_declare_a_run_table():
+    manifests = {m.id: m for m in load_real_manifests()}
+    with_run = {name for name, m in manifests.items() if m.run is not None}
+    assert with_run == {"mcp-server-git-argument-injection-68144", "meta-ads-mcp-ssrf-54549"}
+    assert all(v.run is None for m in manifests.values() for v in m.versions)
+    assert manifests["meta-ads-mcp-ssrf-54549"].run.fixed[0].wildcard
+    assert manifests["meta-ads-mcp-ssrf-54549"].run.fixed[0].value.startswith("DUMMY")
+    assert manifests["mcp-server-git-argument-injection-68144"].run.fixtures[0].kind == "git_repo"
 
 
 def _patch_source_and_build(monkeypatch, tmp_path):
