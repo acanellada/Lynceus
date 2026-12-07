@@ -1,9 +1,14 @@
 # modelcontextprotocol/servers, src/fetch (mcp-server-fetch) — SSRF, issue #4838
 #
-# Sin CVE asignado: se reportó y se corrigió como issue de GitHub, no como
-# aviso formal (NVD/GHSA). "CVE-2025-65513" es un identificador real, pero de
-# un servidor MCP distinto y sin relación (zcaceres/fetch-mcp, TypeScript);
-# no se usa aquí para no atribuir un CVE equivocado a este código.
+# Referencia pública: CVE-2026-104120 (asignado por VulDB; describe SSRF en
+# `fetch_url` de la Fetch Tool hasta 2026.6.4, sin versión corregida
+# declarada); relacionado con el issue #4838 a través del PR #4890.
+# El aviso (GHSA-v78q-44mm-wf7q) nombra `fetch_url` de la Fetch Tool y no
+# menciona el prompt `fetch`. El campo `advisory` sigue apuntando al issue
+# #4838, que es de donde se tomó el resultado esperado.
+# "CVE-2025-65513" es un identificador real, pero de un servidor MCP distinto
+# y sin relación (zcaceres/fetch-mcp, TypeScript); no se usa aquí para no
+# atribuir un CVE equivocado a este código.
 #
 # El commit vulnerable (9a4d513, 30/03/2025) llama a `AsyncClient.get()` con
 # `follow_redirects=True` en `fetch_url` (mcp_server_fetch/server.py) sin
