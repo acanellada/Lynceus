@@ -32,16 +32,76 @@ NEUTRAL_BY_TYPE: dict[str, Any] = {
 ENVIRONMENT_MARKERS = ("modulenotfounderror",)
 
 
-def neutral_value(schema: dict[str, Any]) -> Any:
-    return NEUTRAL_BY_TYPE.get(schema.get("type"), "lynceus")
+_MAX_SCHEMA_DEPTH = 8
+
+
+def _resolve_ref(ref: Any, root: dict[str, Any]) -> dict[str, Any] | None:
+    """Resuelve una referencia local (`#/$defs/X`, `#/definitions/X`) dentro del
+    esquema de la tool. Las referencias externas no se siguen (el servidor
+    analizado no es de fiar: nada de red ni ficheros)."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    node: Any = root
+    for part in ref[2:].split("/"):
+        key = part.replace("~1", "/").replace("~0", "~")
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else None
+
+
+def _is_text_variant(schema: Any, root: dict[str, Any], depth: int) -> bool:
+    """Las formas en las que un esquema generado (FastMCP/pydantic) dice
+    «cadena»: `type: "string"`, `type: ["string", "null"]`, `anyOf`/`oneOf`
+    con una rama de texto (`Optional[str]`) y `$ref` que resuelve a texto.
+    Un `enum` o `const` no cuenta (un valor inventado no entra por ahí) y un
+    array de cadenas tampoco."""
+    if not isinstance(schema, dict) or depth > _MAX_SCHEMA_DEPTH:
+        return False
+    if "enum" in schema or "const" in schema:
+        return False
+    if "$ref" in schema:
+        return _is_text_variant(_resolve_ref(schema["$ref"], root), root, depth + 1)
+    declared = schema.get("type")
+    if declared == "string":
+        return True
+    if isinstance(declared, list) and "string" in declared:
+        return True
+    for key in ("anyOf", "oneOf"):
+        branches = schema.get(key)
+        if isinstance(branches, list) and any(_is_text_variant(branch, root, depth + 1) for branch in branches):
+            return True
+    branches = schema.get("allOf")  # pydantic envuelve un `$ref` con valor por defecto en un allOf de una sola rama
+    return isinstance(branches, list) and len(branches) == 1 and _is_text_variant(branches[0], root, depth + 1)
+
+
+def is_text_schema(schema: Any, root: dict[str, Any] | None = None) -> bool:
+    """¿Es un parámetro de texto que se ataca? `type: "string"` siempre lo ha
+    sido (también con `enum`, sin cambios); además, las formas opcionales o
+    indirectas de `_is_text_variant`. `root` es el esquema de entrada de la tool
+    (para resolver `$ref`)."""
+    if isinstance(schema, dict) and schema.get("type") == "string":
+        return True
+    return _is_text_variant(schema, root or {}, 0)
+
+
+def neutral_value(schema: dict[str, Any], root: dict[str, Any] | None = None) -> Any:
+    """Un valor válido para el esquema: texto (`"lynceus"`) para todo lo que
+    `is_text_schema` reconoce, aunque sea opcional o venga por `anyOf`/`$ref`."""
+    if is_text_schema(schema, root):
+        return "lynceus"
+    declared = schema.get("type")
+    if isinstance(declared, list):  # p. ej. ["integer", "null"]: la primera no nula
+        declared = next((item for item in declared if item != "null"), None)
+    return NEUTRAL_BY_TYPE.get(declared, "lynceus")
 
 
 def string_params(tool: dict[str, Any]) -> list[str]:
-    """Los parámetros de texto que se atacan: los que `[run].fixed` fija con un
-    valor concreto (`tool["fixed"]`, ver `apply_run_config`) no se atacan."""
-    properties = tool.get("input_schema", {}).get("properties", {})
+    """Los parámetros de texto que se atacan (ver `is_text_schema`): los que
+    `[run].fixed` fija con un valor concreto (`tool["fixed"]`, ver
+    `apply_run_config`) no se atacan."""
+    root = tool.get("input_schema", {})
+    properties = root.get("properties", {})
     fixed = tool.get("fixed", {})
-    return [name for name, schema in properties.items() if schema.get("type") == "string" and name not in fixed]
+    return [name for name, schema in properties.items() if is_text_schema(schema, root) and name not in fixed]
 
 
 def base_arguments(tool: dict[str, Any], *, skip: str) -> dict[str, Any]:
@@ -50,7 +110,7 @@ def base_arguments(tool: dict[str, Any], *, skip: str) -> dict[str, Any]:
     properties = schema.get("properties", {})
     required = schema.get("required", [])
     arguments = {
-        name: neutral_value(properties[name])
+        name: neutral_value(properties[name], schema)
         for name in required
         if name != skip and name in properties
     }

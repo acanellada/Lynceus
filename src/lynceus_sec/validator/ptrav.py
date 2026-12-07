@@ -18,6 +18,7 @@ from lynceus_sec.validator.common import (
     ENVIRONMENT_MARKERS,
     base_arguments,
     discover_tools_via_pool,
+    is_text_schema,
     neutral_value,
     new_sandbox_container_name,
     prompt_attempts,
@@ -91,10 +92,10 @@ def _write_arguments(
             continue
         if name == content_param:
             arguments[name] = token
-        elif prop.get("type") == "string":
+        elif is_text_schema(prop, schema):
             arguments[name] = _NEUTRAL_WRITE_TEXT_DEFAULT
         elif name in required:
-            arguments[name] = neutral_value(prop)
+            arguments[name] = neutral_value(prop, schema)
     # Parámetros fijados por `[run].fixed`: ni reciben el token ni el texto neutro.
     arguments.update({name: value for name, value in tool.get("fixed", {}).items() if name not in (path_param, content_param)})
     arguments[path_param] = path_value

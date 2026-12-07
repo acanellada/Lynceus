@@ -220,6 +220,7 @@ El formato se desactiva solo si existe la variable `NO_COLOR` o si la salida no 
 - **Un prompt vulnerable hace que `scan` salga con 1.** Un servidor con tools limpias y un prompt vulnerable salía antes con 0 y ahora sale con 1. Si tu pipeline depende de ese código, revisa los resultados nuevos o fija `--surfaces tools`.
 - **Alertas nuevas, no cambiadas.** Un hallazgo de prompt lleva `surface: "prompt"` y una huella SARIF distinta de la de una tool: las alertas ya abiertas de tools no se cierran ni se duplican.
 - **Más intentos.** Cada argumento de texto de cada prompt es un intento más; un servidor sin prompts no cuesta nada.
+- **Parámetros de texto opcionales.** Se atacan también los parámetros de texto que el esquema de la tool declara como opcionales o de forma indirecta: `Optional[str]` / `str | None` (`anyOf` o `oneOf` con una rama `string`), `type: ["string", "null"]` y un `$ref` local que resuelve a texto. Antes solo se atacaban los de `type: "string"`, así que un `image_url: str | None = None` quedaba sin probar. Los `enum` y los arrays de cadenas siguen sin atacarse. Un servidor con muchos parámetros opcionales de texto genera más intentos (y tarda más) y puede revelar hallazgos que antes no veía; las dos suites del repositorio no cambian de resultado.
 - **Métricas del benchmark.** `lynceus bench` da 17 verdaderos positivos (14 con `--surfaces tools`) y `lynceus bench --suite real` da 5 (4 con `--surfaces tools`).
 
 ## Integración con CI

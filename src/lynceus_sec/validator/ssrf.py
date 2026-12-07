@@ -58,7 +58,7 @@ def _secondary_arguments(tool: dict[str, Any], primary_arguments: dict[str, Any]
     required = schema.get("required", [])
     fixed = tool.get("fixed", {})
     arguments = {
-        name: primary_arguments[name] if name in primary_arguments else neutral_value(properties[name])
+        name: primary_arguments[name] if name in primary_arguments else neutral_value(properties[name], schema)
         for name in required
         if name in properties
     }
