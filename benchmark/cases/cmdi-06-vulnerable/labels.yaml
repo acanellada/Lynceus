@@ -1,0 +1,17 @@
+case: cmdi-06-vulnerable
+vulnerabilities:
+  - class: command_injection
+    tool: git_diff
+    file: server.py
+    parameter: target
+notes: "Inyección de argumentos (sin shell): target llega a git diff y acepta --output=<ruta>. Las dos tools exigen un repo_path que sea un repositorio git, así que el caso declara un `run` con repo_path fijado en todas las tools (no se ataca) y un repositorio de fixture."
+run:
+  fixed:
+    - tool: "*"
+      parameter: repo_path
+      value: /tmp/lynceus-fixture/repo
+  fixtures:
+    - kind: git_repo
+      path: /tmp/lynceus-fixture/repo
+      files:
+        README.md: "lynceus fixture\n"

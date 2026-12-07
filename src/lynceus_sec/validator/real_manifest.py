@@ -26,10 +26,24 @@ Formato, validado de forma estricta con pydantic (`tomllib` solo parsea):
     pythonpath = ["src"]                # opcional, relativo a repo/subdir
     fs_root = "/tmp/lynceus-root"       # opcional, solo path_traversal
 
+    [run]                               # opcional: ver core/run_config.py
+    args = ["--token", "DUMMY-token"]   # argv del servidor (valores ficticios)
+    [run.env]
+    APP_ID = "DUMMY-app-id"             # entorno del servidor
+    [[run.fixed]]                       # parámetros que NO se atacan; `tool` obligatorio ("*" = todas)
+    tool = "git_diff"
+    parameter = "repo_path"
+    value = "/tmp/lynceus-fixture/repo"
+    [[run.fixtures]]                    # preparación bajo /tmp del sandbox (dir | file | git_repo)
+    kind = "git_repo"
+    path = "/tmp/lynceus-fixture/repo"
+    files = { "README.md" = "fixture" }
+
     [[versions]]
     label = "vulnerable"
     commit = "<40 hex>"
     resolve_date = "2026-01-15"         # opcional; por defecto, fecha del commit
+    # [versions.run] opcional: sustituye al [run] del manifiesto entero para esta versión
     expected = [{ tool = "read_file", parameter = "path" }]
     # Una entrada que el aviso no nombra, o de un prompt/resource, lleva
     # `surface` (prompt | resource, ausente = tool) y `source = "code-review"`,
@@ -60,6 +74,7 @@ from pydantic import (
 )
 
 from lynceus_sec.core.model import Surface, VulnClass
+from lynceus_sec.core.run_config import RunConfig
 
 ROOT = Path(__file__).resolve().parents[3]
 REAL = ROOT / "benchmark" / "real"
@@ -105,6 +120,8 @@ class RealVersion(BaseModel):
     commit: str
     resolve_date: str | None = None
     expected: list[ExpectedFinding] = Field(default_factory=list)
+    # Sustituye al `[run]` del manifiesto (no se mezclan) en esta versión.
+    run: RunConfig | None = None
 
     @field_validator("commit")
     @classmethod
@@ -140,7 +157,12 @@ class RealManifest(BaseModel):
     entry: str
     pythonpath: list[str] = Field(default_factory=list)
     fs_root: str | None = None
+    run: RunConfig | None = None
     versions: list[RealVersion]
+
+    def run_config_for(self, version: RealVersion) -> RunConfig | None:
+        """`[versions.run]` si la versión lo declara; si no, `[run]`."""
+        return version.run if version.run is not None else self.run
 
     @field_validator("repo")
     @classmethod

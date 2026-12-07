@@ -18,10 +18,16 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from lynceus_sec.core.labels import load_case_surfaces, load_labels
+from lynceus_sec.core.labels import (
+    load_case_run_configs,
+    load_case_surfaces,
+    load_labels,
+)
 from lynceus_sec.core.metrics import Metrics, compute_metrics
 from lynceus_sec.core.model import Finding, Label, VulnClass
+from lynceus_sec.core.run_config import run_kwargs
 from lynceus_sec.core.surfaces import enabled_finding_surfaces
 from lynceus_sec.validator.common import DEFAULT_SURFACES
 from lynceus_sec.validator.parallel import ParallelContext
@@ -152,6 +158,16 @@ def _run_cases_in_parallel(
     return [results_by_id[case_dir.name] for case_dir in cases]
 
 
+def _with_run_configs(validate_case: Callable[..., tuple], run_configs: dict[str, Any]) -> Callable[..., tuple]:
+    """Los casos con `run:` en su `labels.yaml` reciben su `run_config`; el
+    resto se llama exactamente igual que sin este envoltorio."""
+
+    def call(case_dir: Path, **kwargs: Any) -> tuple:
+        return validate_case(case_dir, **kwargs, **run_kwargs(run_configs.get(Path(case_dir).name)))
+
+    return call
+
+
 def run_class_benchmark(
     class_name: str,
     *,
@@ -192,6 +208,9 @@ def run_class_benchmark(
     }
     if tuple(surfaces) != DEFAULT_SURFACES:
         validate_case = functools.partial(validate_case, surfaces=tuple(surfaces))
+    run_configs = load_case_run_configs(bench_dir)
+    if run_configs:
+        validate_case = _with_run_configs(validate_case, run_configs)
 
     if jobs <= 1 or ctx is None:
         case_results = _run_cases_sequentially(cases, validate_case, on_case_start, on_case_done)

@@ -41,6 +41,7 @@ from lynceus_sec.cli_render import (
     render_positive_controls,
     render_real_versions_table,
     render_report_paths,
+    render_run_config,
     render_sandbox_status,
     render_summary,
     render_target_image,
@@ -50,13 +51,24 @@ from lynceus_sec.cli_render import (
 from lynceus_sec.cli_sarif import build_sarif_report
 from lynceus_sec.core.metrics import compute_metrics
 from lynceus_sec.core.model import Finding, Label
+from lynceus_sec.core.run_config import (
+    RunConfig,
+    RunConfigError,
+    load_run_config_file,
+    run_kwargs,
+)
 from lynceus_sec.core.surfaces import (
     CLI_DEFAULT_SURFACES,
     DEFAULT_SURFACES,
     SurfacesError,
     parse_surfaces,
 )
-from lynceus_sec.report import CAPABILITY_EXPLANATION, CLASS_LABELS, group_findings
+from lynceus_sec.report import (
+    CAPABILITY_EXPLANATION,
+    CLASS_LABELS,
+    build_run_info,
+    group_findings,
+)
 from lynceus_sec.validator import build as build_mod
 from lynceus_sec.validator import clean as clean_mod
 from lynceus_sec.validator import parallel, real_bench
@@ -151,6 +163,7 @@ def _call_validate_case(
     jobs: int = 1,
     ctx: ParallelContext | None = None,
     surfaces: tuple[str, ...] = DEFAULT_SURFACES,
+    run_config: RunConfig | None = None,
 ):
     """Mismos argumentos que hoy por clase (path_traversal necesita
     `fs_root`, el resto no); con `jobs <= 1` no se añade `jobs`/`ctx` en
@@ -158,9 +171,21 @@ def _call_validate_case(
     extra: dict = {"jobs": jobs, "ctx": ctx} if jobs > 1 and ctx is not None else {}
     if tuple(surfaces) != DEFAULT_SURFACES:
         extra["surfaces"] = tuple(surfaces)
+    extra.update(run_kwargs(run_config))
     if class_name == "path_traversal":
         return validate_case(target, fs_root=fs_root, entry=entry, pythonpath=pythonpath, **image_kwargs, **extra)
     return validate_case(target, entry=entry, pythonpath=pythonpath, **image_kwargs, **extra)
+
+
+def _load_run_config_option(path: Path | None, console) -> RunConfig | None:
+    """`--run-config <toml>`: un error claro (código 2) si no se puede leer o no es válido."""
+    if path is None:
+        return None
+    try:
+        return load_run_config_file(path)
+    except RunConfigError as exc:
+        console.print(f"Error: --run-config: {exc}")
+        raise typer.Exit(2) from None
 
 
 def _validate_fs_root(value: str, console) -> str:
@@ -363,6 +388,7 @@ def _build_json_payload(
     environment,
     discovery_truncated: list[dict[str, str]] | None = None,
     discovery_errors: list[dict[str, str]] | None = None,
+    run_config: dict | None = None,
 ) -> dict:
     groups = group_findings(findings)
     return {
@@ -404,6 +430,9 @@ def _build_json_payload(
         "discovery_truncated": discovery_truncated or [],
         # Superficies pedidas cuyo listado falló (mensaje saneado): no se probaron.
         "discovery_errors": discovery_errors or [],
+        # Solo con --run-config: qué se le pasó al servidor y qué parámetros se
+        # fijaron (y por tanto no se atacaron).
+        **({"run_config": run_config} if run_config else {}),
         "inconclusive": inconclusive_by_class,
         "positive_controls": positive_controls_by_class,
         "capabilities": _serialize_capabilities(capabilities_by_class),
@@ -465,6 +494,11 @@ def scan(
         1, "--jobs",
         help=f"Contenedores a la vez, repartiendo intentos y clases distintas ({parallel.MIN_JOBS}-{parallel.MAX_JOBS}).",
     ),
+    run_config_path: Path | None = typer.Option(  # noqa: B008 - patrón estándar de typer
+        None, "--run-config",
+        help="TOML con una tabla [run]: argumentos y variables de entorno ficticios del servidor, "
+        "parámetros fijados (no se atacan) y fixtures bajo /tmp del sandbox.",
+    ),
     plain: bool = typer.Option(False, "--plain", help="Salida de texto plano, sin colores ni emojis."),
 ) -> None:
     """Valida dinámicamente una carpeta con server.py frente a las clases indicadas."""
@@ -478,6 +512,7 @@ def scan(
     surfaces_selected = _validate_surfaces_option(surfaces, console)
     jobs = _validate_jobs_option(jobs, console)
     _warn_if_jobs_exceed_cpus(jobs, console)
+    run_config = _load_run_config_option(run_config_path, console)
 
     if not target.is_dir():
         console.print(f"Error: {target} no es una carpeta.")
@@ -529,6 +564,7 @@ def scan(
                         fn=lambda validate_case=validate_case, class_name=class_name: _call_validate_case(
                             class_name, validate_case, target, fs_root=fs_root, entry=entry,
                             pythonpath=pythonpath, image_kwargs=image_kwargs, surfaces=surfaces_selected,
+                            run_config=run_config,
                         ),
                     )
                 except RunnerError as exc:
@@ -555,7 +591,7 @@ def scan(
                     results_by_class[class_name] = _call_validate_case(
                         class_name, validate_case, target, fs_root=fs_root, entry=entry,
                         pythonpath=pythonpath, image_kwargs=image_kwargs, jobs=jobs, ctx=ctx,
-                        surfaces=surfaces_selected,
+                        surfaces=surfaces_selected, run_config=run_config,
                     )
                 except RunnerError as exc:
                     errors_by_class[class_name] = str(exc)
@@ -590,6 +626,8 @@ def scan(
     render_findings_table(console, all_findings, plain=plain_mode)
     render_inconclusive(console, inconclusive_by_class, plain=plain_mode)
     render_discovery_truncated(console, discovery_truncated, plain=plain_mode, errors=discovery_errors)
+    run_info = build_run_info(run_config, discovery_log.fixed())
+    render_run_config(console, run_info, plain=plain_mode)
     render_capabilities(console, capabilities_by_class, plain=plain_mode)
     render_positive_controls(console, positive_controls_by_class, plain=plain_mode)
 
@@ -611,7 +649,7 @@ def scan(
             target=str(target), classes=normalized_classes, fs_root=fs_root, findings=all_findings,
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
-            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors,
+            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors, run_config=run_info,
         )
         json_path.write_text(jsonlib.dumps(payload, indent=2, ensure_ascii=False))
 
@@ -620,7 +658,7 @@ def scan(
             target=str(target), classes=normalized_classes, fs_root=fs_root, findings=all_findings,
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
-            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors,
+            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors, run_config=run_info,
         )
         report_path.write_text(html_text)
 
@@ -630,7 +668,7 @@ def scan(
             findings=all_findings,
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
-            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors,
+            discovery_truncated=discovery_truncated, discovery_errors=discovery_errors, run_config=run_info,
         )
         sarif_path.write_text(jsonlib.dumps(sarif_payload, indent=2, ensure_ascii=False))
 

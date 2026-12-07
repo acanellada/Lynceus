@@ -14,6 +14,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lynceus_sec.core.run_config import RunConfig, run_kwargs
 from lynceus_sec.validator import diagnostics, parallel
 
 if TYPE_CHECKING:
@@ -80,6 +81,12 @@ _ISOLATION_CHECK_SCRIPT = (
 
 class RunnerError(RuntimeError):
     pass
+
+
+def _run_args(run_config: RunConfig | None) -> list[str]:
+    """Argumentos extra del harness para `[run]` (`--run-config <json>`); vacío
+    sin configuración, así el comando de Docker no cambia."""
+    return [] if run_config is None else run_config.harness_args()
 
 
 def _docker_available() -> bool:
@@ -590,6 +597,7 @@ def run_harness_surfaces(
     pythonpath: list[str] | None = None,
     server_python: str | None = None,
     container_name: str | None = None,
+    run_config: RunConfig | None = None,
 ) -> dict[str, Any]:
     """Descubre las superficies pedidas (ver `harness._list_surfaces`). Para
     `("tools",)` equivale a `run_harness`, pero devolviendo el JSON entero."""
@@ -597,7 +605,7 @@ def run_harness_surfaces(
     container_name, cmd = build_docker_command(
         case_dir, image=image, timeout=timeout, network=network, fs_root=fs_root,
         entry=entry, pythonpath=pythonpath, server_python=server_python, container_name=container_name,
-        extra_harness_args=["--surfaces", ",".join(surfaces)],
+        extra_harness_args=["--surfaces", ",".join(surfaces), *_run_args(run_config)],
     )
     payload = _execute(case_dir, cmd, container_name, wall_clock_timeout=timeout + 10)
     return parse_harness_surfaces(payload)
@@ -615,14 +623,17 @@ def run_harness(
     server_python: str | None = None,
     container_name: str | None = None,
     surfaces: tuple[str, ...] = ("tools",),
+    run_config: RunConfig | None = None,
 ) -> DiscoveredTools:
-    """Con las superficies por defecto el comando del harness es idéntico al
-    de siempre (sin `--surfaces`)."""
+    """Con las superficies por defecto y sin `run_config` el comando del
+    harness es idéntico al de siempre (sin `--surfaces` ni `--run-config`)."""
     _check_docker_and_image(image)
     container_name, cmd = build_docker_command(
         case_dir, image=image, timeout=timeout, network=network, fs_root=fs_root,
         entry=entry, pythonpath=pythonpath, server_python=server_python, container_name=container_name,
-        extra_harness_args=None if surfaces == ("tools",) else ["--surfaces", ",".join(surfaces)],
+        extra_harness_args=(
+            ([] if surfaces == ("tools",) else ["--surfaces", ",".join(surfaces)]) + _run_args(run_config)
+        ) or None,
     )
     payload = _execute(case_dir, cmd, container_name, wall_clock_timeout=timeout + 10)
     return parse_harness_output(payload)
@@ -642,6 +653,7 @@ def run_validate(
     server_python: str | None = None,
     container_name: str | None = None,
     idle_timeout: float | None = None,
+    run_config: RunConfig | None = None,
 ) -> list[dict[str, Any]]:
     """Ejecuta `attempts` dentro del sandbox (un proceso de servidor nuevo por intento).
 
@@ -675,6 +687,7 @@ def run_validate(
         "--attempts-stdin",
         "--progress",
         "--total-timeout", str(total_timeout),
+        *_run_args(run_config),
     ]
     container_name, cmd = build_docker_command(
         case_dir, image=image, timeout=call_timeout, network=network, fs_root=fs_root,
@@ -707,6 +720,7 @@ def run_validate_split(
     entry: str = DEFAULT_ENTRY,
     pythonpath: list[str] | None = None,
     server_python: str | None = None,
+    run_config: RunConfig | None = None,
 ) -> list[dict[str, Any]]:
     """Como `run_validate`, pero repartiendo `attempts` entre como mucho
     `jobs` contenedores (nunca varios servidores a la vez dentro del mismo
@@ -726,6 +740,7 @@ def run_validate_split(
         return run_validate(
             case_dir, attempts, image=image, call_timeout=call_timeout, total_timeout=total_timeout,
             network=network, fs_root=fs_root, entry=entry, pythonpath=pythonpath, server_python=server_python,
+            **run_kwargs(run_config),
         )
 
     chunks = parallel.partition(attempts, jobs)
@@ -737,7 +752,7 @@ def run_validate_split(
         ctx.pool.submit(
             run_validate, case_dir, chunk, image=image, call_timeout=call_timeout, total_timeout=total_timeout,
             network=network, fs_root=fs_root, entry=entry, pythonpath=pythonpath, server_python=server_python,
-            container_name=name,
+            container_name=name, **run_kwargs(run_config),
         )
         for chunk, name in zip(chunks, names)
     ]

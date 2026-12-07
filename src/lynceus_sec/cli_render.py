@@ -47,6 +47,8 @@ from lynceus_sec.report import (
     format_calls,
     group_findings,
     positive_control_summary_phrase,
+    run_info_lines,
+    run_info_warnings,
     summarize_positive_controls,
     surface_label,
 )
@@ -864,6 +866,25 @@ def render_discovery_truncated(
         return
     body = Text("\n".join(sanitize_untrusted(text) for text in texts))
     console.print(Panel(body, title=Text("⚠️  Escaneo parcial", style=f"bold {YELLOW}"), border_style=YELLOW))
+
+
+def render_run_config(console: Console, info: dict | None, *, plain: bool) -> None:
+    """Qué se le pasó al servidor (`--run-config`) y, destacado, qué parámetros
+    se fijaron y por tanto no se atacaron. Sin configuración no imprime nada."""
+    if not info:
+        return
+    lines = [sanitize_untrusted(line) for line in run_info_lines(info)]
+    warnings = [sanitize_untrusted(text) for text in run_info_warnings(info)]
+    if plain:
+        console.print("Configuración de ejecución del servidor (--run-config):")
+        for line in lines:
+            console.print(f"  {line}")
+        for text in warnings:
+            console.print(f"AVISO: {text}")
+        return
+    console.print(Panel(Text("\n".join(lines)), title=Text("⚙️  Configuración de ejecución", style=f"bold {GOLD}"), border_style=GOLD))
+    if warnings:
+        console.print(Panel(Text("\n".join(warnings)), title=Text("⚠️  Parámetros sin probar", style=f"bold {YELLOW}"), border_style=YELLOW))
 
 
 def render_unexpected_real_findings(console: Console, results: list, *, plain: bool) -> None:

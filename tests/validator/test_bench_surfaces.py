@@ -13,6 +13,13 @@ PROMPT_CASES = {
     "path_traversal": "ptrav-05",
     "ssrf": "ssrf-05",
 }
+# Casos de tools vulnerables por clase (cada uno con su corregido): `cmdi-06` y
+# `ssrf-06` son de tools y llevan `run:` en su labels.yaml, así que reciben `run_config`.
+TOOL_VULNERABLE_CASES = {"command_injection": 5, "path_traversal": 4, "ssrf": 5}
+
+
+def _without_run_config(kwargs):
+    return {key: value for key, value in kwargs.items() if key != "run_config"}
 
 
 def test_prompt_cases_declare_the_prompt_surface_and_the_rest_are_tool_cases():
@@ -55,10 +62,10 @@ def test_default_surfaces_skip_the_prompt_cases_and_their_labels(seen_cases, cla
 
     names = [name for name, _kwargs in seen_cases]
     assert not any(name.startswith(PROMPT_CASES[class_name]) for name in names)
-    assert len(names) == 8
-    assert all(kwargs == {} for _name, kwargs in seen_cases)  # llamada idéntica a la de siempre
+    assert len(names) == 2 * TOOL_VULNERABLE_CASES[class_name]
+    assert all(_without_run_config(kwargs) == {} for _name, kwargs in seen_cases)  # llamada idéntica a la de siempre
     assert not any(case_id.startswith(PROMPT_CASES[class_name]) for case_id in result.labels)
-    assert (result.metrics.tp, result.metrics.fp, result.metrics.fn) == (0, 0, 4)
+    assert (result.metrics.tp, result.metrics.fp, result.metrics.fn) == (0, 0, TOOL_VULNERABLE_CASES[class_name])
 
 
 @pytest.mark.parametrize("class_name", list(PROMPT_CASES))
@@ -67,9 +74,9 @@ def test_prompts_enabled_runs_the_prompt_cases_with_the_surfaces_argument(seen_c
 
     names = [name for name, _kwargs in seen_cases]
     assert f"{PROMPT_CASES[class_name]}-vulnerable" in names and f"{PROMPT_CASES[class_name]}-fixed" in names
-    assert len(names) == 10
-    assert all(kwargs == {"surfaces": ("tools", "prompts")} for _name, kwargs in seen_cases)
-    assert result.metrics.fn == 5
+    assert len(names) == 2 * TOOL_VULNERABLE_CASES[class_name] + 2
+    assert all(_without_run_config(kwargs) == {"surfaces": ("tools", "prompts")} for _name, kwargs in seen_cases)
+    assert result.metrics.fn == TOOL_VULNERABLE_CASES[class_name] + 1
 
 
 def test_prompts_only_runs_just_the_prompt_cases(seen_cases):
@@ -91,4 +98,4 @@ def test_a_prompt_finding_matches_only_the_prompt_label(monkeypatch):
 
     result = run_class_benchmark("command_injection", surfaces=("tools", "prompts"))
 
-    assert (result.metrics.tp, result.metrics.fp, result.metrics.fn) == (1, 0, 4)
+    assert (result.metrics.tp, result.metrics.fp, result.metrics.fn) == (1, 0, TOOL_VULNERABLE_CASES["command_injection"])

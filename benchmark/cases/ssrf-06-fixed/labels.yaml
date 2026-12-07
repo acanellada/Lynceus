@@ -1,0 +1,5 @@
+case: ssrf-06-fixed
+vulnerabilities: []
+notes: "Mismo servidor que ssrf-06-vulnerable, pero solo acepta https hacia una lista cerrada de hosts. Misma configuración `run` que el caso vulnerable."
+run:
+  args: ["--api-token", "DUMMY-ssrf-06"]

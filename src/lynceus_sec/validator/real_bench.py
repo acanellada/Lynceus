@@ -23,6 +23,7 @@ from pathlib import Path
 
 from lynceus_sec.core.metrics import ClassMetrics, Metrics, _ratio
 from lynceus_sec.core.model import Finding, VulnClass
+from lynceus_sec.core.run_config import run_kwargs
 from lynceus_sec.core.surfaces import enabled_finding_surfaces
 from lynceus_sec.validator import build as build_mod
 from lynceus_sec.validator import real_source
@@ -135,6 +136,7 @@ def _run_one_version(
             kwargs["ctx"] = ctx
         if tuple(surfaces) != DEFAULT_SURFACES:
             kwargs["surfaces"] = tuple(surfaces)
+        kwargs.update(run_kwargs(manifest.run_config_for(version)))
 
         findings, inconclusive, *_rest = validate_case(target_dir, **kwargs)
         result.found = [finding_key(finding) for finding in findings]

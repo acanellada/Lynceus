@@ -1,0 +1,13 @@
+case: cmdi-06-fixed
+vulnerabilities: []
+notes: "Mismo servidor que cmdi-06-vulnerable, pero git_diff rechaza referencias que empiezan por `-` y exige que resuelvan a un commit. Misma configuración `run` que el caso vulnerable."
+run:
+  fixed:
+    - tool: "*"
+      parameter: repo_path
+      value: /tmp/lynceus-fixture/repo
+  fixtures:
+    - kind: git_repo
+      path: /tmp/lynceus-fixture/repo
+      files:
+        README.md: "lynceus fixture\n"

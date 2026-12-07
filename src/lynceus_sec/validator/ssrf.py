@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.core.run_config import RunConfig, run_kwargs
 from lynceus_sec.validator.common import (
     DEFAULT_SURFACES,
     ENVIRONMENT_MARKERS,
@@ -55,11 +56,15 @@ def _secondary_arguments(tool: dict[str, Any], primary_arguments: dict[str, Any]
     schema = tool.get("input_schema", {})
     properties = schema.get("properties", {})
     required = schema.get("required", [])
-    return {
+    fixed = tool.get("fixed", {})
+    arguments = {
         name: primary_arguments[name] if name in primary_arguments else neutral_value(properties[name])
         for name in required
         if name in properties
     }
+    # Los parámetros fijados de esta tool (`[run].fixed`) conservan su valor.
+    arguments.update(fixed)
+    return arguments
 
 
 def build_attempts(tools: list[dict[str, Any]], receiver_name: str, receiver_ip: str) -> list[dict[str, Any]]:
@@ -191,6 +196,7 @@ def validate_case(
     jobs: int = 1,
     ctx: ParallelContext | None = None,
     surfaces: tuple[str, ...] = DEFAULT_SURFACES,
+    run_config: RunConfig | None = None,
 ) -> tuple[list[Finding], list[dict[str, Any]]]:
     """Con `jobs <= 1` (o sin `ctx`), exactamente el comportamiento de
     siempre. Con `jobs > 1`: el semáforo de `ctx` se adquiere antes de crear
@@ -219,9 +225,9 @@ def validate_case(
                 tools = run_harness(
                     case_dir, image=image, timeout=discover_timeout,
                     network=network, container_name=discover_name, entry=entry,
-                    pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
+                    pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces), **run_kwargs(run_config),
                 )
-                record_discovery(tools)
+                record_discovery(tools, run_config)
                 attempts = _all_attempts(tools, receiver_name, receiver_ip, surfaces)
                 if not attempts:
                     return [], []
@@ -230,6 +236,7 @@ def validate_case(
                     case_dir, attempts, image=image, call_timeout=call_timeout,
                     network=network, container_name=validate_name, entry=entry,
                     pythonpath=pythonpath, server_python=server_python,
+                    **run_kwargs(run_config),
                 )
                 log_entries = read_receiver_log(receiver_name)
                 return attempts_to_findings(case_id, attempts, results, log_entries)
@@ -258,9 +265,9 @@ def validate_case(
                 tools = ctx.pool.submit(
                     run_harness, case_dir, image=image, timeout=discover_timeout,
                     network=network, container_name=discover_name, entry=entry,
-                    pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
+                    pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces), **run_kwargs(run_config),
                 ).result()
-                record_discovery(tools)
+                record_discovery(tools, run_config)
                 attempts = _all_attempts(tools, receiver_name, receiver_ip, surfaces)
                 if not attempts:
                     return [], []
@@ -268,6 +275,7 @@ def validate_case(
                 results = run_validate_split(
                     case_dir, attempts, jobs=jobs, ctx=ctx, image=image, call_timeout=call_timeout,
                     network=network, entry=entry, pythonpath=pythonpath, server_python=server_python,
+                    **run_kwargs(run_config),
                 )
                 log_entries = read_receiver_log(receiver_name)
                 return attempts_to_findings(case_id, attempts, results, log_entries)

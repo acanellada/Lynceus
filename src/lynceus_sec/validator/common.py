@@ -37,8 +37,11 @@ def neutral_value(schema: dict[str, Any]) -> Any:
 
 
 def string_params(tool: dict[str, Any]) -> list[str]:
+    """Los parámetros de texto que se atacan: los que `[run].fixed` fija con un
+    valor concreto (`tool["fixed"]`, ver `apply_run_config`) no se atacan."""
     properties = tool.get("input_schema", {}).get("properties", {})
-    return [name for name, schema in properties.items() if schema.get("type") == "string"]
+    fixed = tool.get("fixed", {})
+    return [name for name, schema in properties.items() if schema.get("type") == "string" and name not in fixed]
 
 
 def base_arguments(tool: dict[str, Any], *, skip: str) -> dict[str, Any]:
@@ -46,11 +49,15 @@ def base_arguments(tool: dict[str, Any], *, skip: str) -> dict[str, Any]:
     schema = tool.get("input_schema", {})
     properties = schema.get("properties", {})
     required = schema.get("required", [])
-    return {
+    arguments = {
         name: neutral_value(properties[name])
         for name in required
         if name != skip and name in properties
     }
+    # Parámetros fijados por `[run].fixed`: su valor, en vez del neutro (y
+    # también si son opcionales: p. ej. un `access_token` que el servidor exige).
+    arguments.update({name: value for name, value in tool.get("fixed", {}).items() if name != skip})
+    return arguments
 
 
 def new_sandbox_container_name() -> str:
@@ -108,6 +115,7 @@ def prompts_as_tools(prompts: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "properties": {argument["name"]: {"type": "string"} for argument in prompt["arguments"]},
                 "required": [argument["name"] for argument in prompt["arguments"] if argument["required"]],
             },
+            **({"fixed": prompt["fixed"]} if prompt.get("fixed") else {}),
         }
         for prompt in prompts
     ]
@@ -149,6 +157,7 @@ class DiscoveryLog:
         self._lock = threading.Lock()
         self._items: dict[tuple[str, str], None] = {}
         self._errors: dict[tuple[str, str], None] = {}
+        self._fixed: dict[tuple[str, str, str | None], dict[str, Any]] = {}
 
     def record(self, tools: Any) -> None:
         truncated = getattr(tools, "truncated", None) or {}
@@ -158,6 +167,22 @@ class DiscoveryLog:
                 self._items[(surface, reason)] = None
             for surface, message in errors.items():
                 self._errors[(surface, clean_message(message))] = None
+
+    def record_fixed(self, matches: list[dict[str, Any]]) -> None:
+        """Dónde coincidió cada parámetro fijado de `[run].fixed`. Las tres
+        clases descubren el mismo servidor: se unen las coincidencias."""
+        with self._lock:
+            for match in matches:
+                key = (match["tool"], match["parameter"], match.get("surface"))
+                entry = self._fixed.setdefault(key, {**match, "matched": []})
+                for name in match["matched"]:
+                    if name not in entry["matched"]:
+                        entry["matched"].append(name)
+
+    def fixed(self) -> list[dict[str, Any]]:
+        """Parámetros fijados (no se atacan) y las tools/prompts donde se aplicaron."""
+        with self._lock:
+            return [{**entry, "matched": list(entry["matched"])} for entry in self._fixed.values()]
 
     def errors(self) -> list[dict[str, str]]:
         """Superficies pedidas cuyo listado falló (no se pudo descubrir nada
@@ -182,12 +207,76 @@ class DiscoveryLog:
 _ACTIVE_LOG: DiscoveryLog | None = None
 
 
-def record_discovery(tools: Any) -> None:
+def _parameter_names(entry: dict[str, Any], *, prompt: bool) -> list[str]:
+    if prompt:
+        return [argument["name"] for argument in entry.get("arguments", [])]
+    return list(entry.get("input_schema", {}).get("properties", {}))
+
+
+def _coerce_fixed(entry: dict[str, Any], name: str, value: Any, *, prompt: bool) -> Any:
+    """`get_prompt` solo admite cadenas; en una tool, un valor no textual para
+    un parámetro de texto se pasa como texto."""
+    if prompt:
+        return str(value)
+    declared = entry.get("input_schema", {}).get("properties", {}).get(name, {}).get("type")
+    return str(value) if declared == "string" and not isinstance(value, str) else value
+
+
+def apply_run_config(tools: Any, run_config: Any) -> list[dict[str, Any]]:
+    """Marca en las tools y prompts descubiertos los parámetros que `[run].fixed`
+    fija (`entry["fixed"]`: `string_params` los deja de atacar y `base_arguments`
+    les pone su valor). Una entrada con el nombre de la tool gana a un `*`.
+    Devuelve, por cada entrada declarada, dónde coincidió: una entrada sin
+    coincidencias no afecta a nada y el informe la señala."""
+    sections = ((tools, None, False), (getattr(tools, "prompts", None) or [], "prompt", True))
+    for entries, surface, is_prompt in sections:
+        for entry in entries:
+            names = set(_parameter_names(entry, prompt=is_prompt))
+            fixed = {
+                name: _coerce_fixed(entry, name, value, prompt=is_prompt)
+                for name, value in run_config.fixed_for(entry["name"], surface).items()
+                if name in names
+            }
+            if fixed:
+                entry["fixed"] = fixed
+            else:
+                entry.pop("fixed", None)
+
+    matches: list[dict[str, Any]] = []
+    for item in run_config.fixed:
+        is_prompt = item.surface == "prompt"
+        entries = (getattr(tools, "prompts", None) or []) if is_prompt else tools
+        matched = []
+        for entry in entries:
+            if not (item.wildcard or entry["name"] == item.tool):
+                continue
+            if item.parameter not in _parameter_names(entry, prompt=is_prompt):
+                continue
+            overridden = item.wildcard and any(
+                other.tool == entry["name"] and other.parameter == item.parameter and other.surface == item.surface
+                for other in run_config.fixed
+            )
+            if not overridden:
+                matched.append(entry["name"])
+        matches.append(
+            {
+                "tool": item.tool, "parameter": item.parameter, "value": item.value,
+                "surface": item.surface, "wildcard": item.wildcard, "matched": matched,
+            }
+        )
+    return matches
+
+
+def record_discovery(tools: Any, run_config: Any = None) -> None:
     """Anota en el `DiscoveryLog` activo (si lo hay) lo que el descubrimiento
-    no pudo listar entero."""
+    no pudo listar entero. Con `run_config`, además aplica sus parámetros
+    fijados a lo descubierto (ver `apply_run_config`) y anota dónde coincidieron."""
+    matches = apply_run_config(tools, run_config) if run_config is not None else []
     log = _ACTIVE_LOG
     if log is not None:
         log.record(tools)
+        if matches:
+            log.record_fixed(matches)
 
 
 def subject_of(attempt: dict[str, Any]) -> str:

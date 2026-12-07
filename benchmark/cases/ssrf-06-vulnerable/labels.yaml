@@ -1,0 +1,9 @@
+case: ssrf-06-vulnerable
+vulnerabilities:
+  - class: ssrf
+    tool: fetch_page
+    file: server.py
+    parameter: url
+notes: "El servidor termina al arrancar si no recibe --api-token, así que el caso declara un `run` con ese argumento (valor ficticio DUMMY...)."
+run:
+  args: ["--api-token", "DUMMY-ssrf-06"]

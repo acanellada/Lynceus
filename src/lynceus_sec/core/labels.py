@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lynceus_sec.core.model import Label, Surface, VulnClass
+from lynceus_sec.core.run_config import RunConfig, RunConfigError, parse_run_config
 
 
 class _VulnEntry(BaseModel):
@@ -29,6 +31,10 @@ class _LabelsFile(BaseModel):
     # el caso es de tools. Los casos corregidos no tienen etiquetas, así que no
     # se pueden deducir de ellas.
     surfaces: list[Surface] | None = None
+    # Configuración de ejecución del servidor del caso (`core/run_config.py`):
+    # argumentos y entorno ficticios, parámetros fijos y fixtures. Se aplica
+    # igual al caso vulnerable y al corregido (cada uno tiene su `labels.yaml`).
+    run: dict[str, Any] | None = None
 
 
 def load_case_surfaces(benchmark_dir: Path) -> dict[str, frozenset[str | None]]:
@@ -42,6 +48,24 @@ def load_case_surfaces(benchmark_dir: Path) -> dict[str, frozenset[str | None]]:
             continue
         parsed = _LabelsFile.model_validate(yaml.safe_load(labels_path.read_text()))
         result[case_dir.name] = frozenset(parsed.surfaces) if parsed.surfaces else frozenset({None})
+    return result
+
+
+def load_case_run_configs(benchmark_dir: Path) -> dict[str, RunConfig]:
+    """Configuración de ejecución de los casos que declaran `run:` (los demás no
+    aparecen: se ejecutan como siempre)."""
+    result: dict[str, RunConfig] = {}
+    for case_dir in sorted(p for p in benchmark_dir.iterdir() if p.is_dir()):
+        labels_path = case_dir / "labels.yaml"
+        if not labels_path.is_file():
+            continue
+        parsed = _LabelsFile.model_validate(yaml.safe_load(labels_path.read_text()))
+        if parsed.run is None:
+            continue
+        try:
+            result[case_dir.name] = parse_run_config(parsed.run, where=f"run de {labels_path}")
+        except RunConfigError as exc:
+            raise ValueError(str(exc)) from exc
     return result
 
 

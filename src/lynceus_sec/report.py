@@ -147,6 +147,76 @@ def discovery_warning_text(item: dict[str, str]) -> str:
     )
 
 
+def build_run_info(run_config: Any, fixed_matches: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Lo que el informe dice de `--run-config` / `[run]`: qué se le pasó al
+    servidor y, sobre todo, qué parámetros se fijaron (y por tanto NO se
+    atacaron) y en qué tools/prompts. `fixed_matches` sale de
+    `DiscoveryLog.fixed()`. Los valores son ficticios por construcción.
+    `None` si no hay configuración: así el informe no cambia."""
+    if run_config is None or run_config.is_empty:
+        return None
+    found = {(m["tool"], m["parameter"], m.get("surface")): m["matched"] for m in fixed_matches}
+    fixed = []
+    for item in run_config.fixed:
+        matched = list(found.get(item.key, []))
+        fixed.append(
+            {
+                "tool": item.tool, "parameter": item.parameter, "value": item.value,
+                **({"surface": item.surface} if item.surface else {}),
+                "wildcard": item.wildcard, "matched": matched, "applied": bool(matched),
+            }
+        )
+    return {
+        "server_args": list(run_config.args),
+        "server_env": dict(run_config.env),
+        "fixtures": [{"kind": f.kind, "path": f.path} for f in run_config.fixtures],
+        "fixed_parameters": fixed,
+    }
+
+
+def run_info_lines(info: dict[str, Any]) -> list[str]:
+    """Líneas legibles de `build_run_info` (terminal y HTML)."""
+    lines: list[str] = []
+    if info["server_args"]:
+        lines.append("argumentos del servidor: " + " ".join(info["server_args"]))
+    if info["server_env"]:
+        lines.append("variables del servidor: " + ", ".join(f"{k}={v}" for k, v in info["server_env"].items()))
+    for fixture in info["fixtures"]:
+        lines.append(f"fixture: {fixture['kind']} en {fixture['path']}")
+    for item in info["fixed_parameters"]:
+        noun = "prompt" if item.get("surface") == "prompt" else "tool"
+        where = f"TODAS las {noun}s (\"*\")" if item["wildcard"] else f"{noun} {item['tool']}"
+        lines.append(f"parámetro fijado (no se ataca): {item['parameter']} = {item['value']!r} en {where}")
+    return lines
+
+
+_MAX_NAMES_SHOWN = 10
+
+
+def run_info_warnings(info: dict[str, Any]) -> list[str]:
+    """Avisos de `build_run_info`: un `*` (muchos parámetros sin probar) y
+    entradas que no coincidieron con nada. Los nombres vienen del servidor
+    analizado (no confiables): quien los muestre los sanea."""
+    warnings: list[str] = []
+    for item in info["fixed_parameters"]:
+        noun = "prompt" if item.get("surface") == "prompt" else "tool"
+        if not item["applied"]:
+            warnings.append(
+                f"El parámetro fijado {item['tool']}.{item['parameter']} no coincide con ninguna {noun} "
+                "descubierta: no se aplicó (¿error de escritura?)."
+            )
+        elif item["wildcard"]:
+            names = item["matched"]
+            shown = ", ".join(names[:_MAX_NAMES_SHOWN]) + (f" y {len(names) - _MAX_NAMES_SHOWN} más" if len(names) > _MAX_NAMES_SHOWN else "")
+            warnings.append(
+                f'Parámetro fijado en TODAS las tools (tool = "*"): «{item["parameter"]}» no se ataca en '
+                f"{len(names)} {noun}(s) ({shown}); ningún hallazgo sobre ese parámetro es posible."
+            )
+    if info["fixed_parameters"]:
+        warnings.append("Los parámetros fijados no se prueban: «sin hallazgos» no los cubre.")
+    return warnings
+
+
 def format_calls(calls: list[ReproductionCall] | None) -> list[str]:
     """Una cadena por llamada: para reproducciones de varios pasos (p. ej. SSRF),
     cada llamada va en su propia línea en vez de todas unidas en una sola."""

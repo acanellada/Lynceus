@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
+from lynceus_sec.core.run_config import RunConfig, run_kwargs
 from lynceus_sec.validator.common import (
     DEFAULT_SURFACES,
     base_arguments,
@@ -236,6 +237,7 @@ def validate_case(
     jobs: int = 1,
     ctx: ParallelContext | None = None,
     surfaces: tuple[str, ...] = DEFAULT_SURFACES,
+    run_config: RunConfig | None = None,
 ) -> tuple[list[Finding], list[dict[str, Any]], list[dict[str, Any]]]:
     """Con `jobs <= 1` (o sin `ctx`), exactamente el comportamiento de
     siempre: un único contenedor de descubrimiento y uno de validación,
@@ -248,9 +250,9 @@ def validate_case(
     if jobs <= 1 or ctx is None:
         tools = run_harness(
             case_dir, image=image, timeout=discover_timeout, entry=entry,
-            pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces),
+            pythonpath=pythonpath, server_python=server_python, **surface_kwargs(surfaces), **run_kwargs(run_config),
         )
-        record_discovery(tools)
+        record_discovery(tools, run_config)
         attempts = _all_attempts(tools, surfaces)
         if not attempts:
             return [], [], []
@@ -258,6 +260,7 @@ def validate_case(
         results = run_validate(
             case_dir, attempts, image=image, call_timeout=call_timeout, entry=entry,
             pythonpath=pythonpath, server_python=server_python,
+            **run_kwargs(run_config),
         )
         return attempts_to_findings(case_id, attempts, results)
 
@@ -266,9 +269,9 @@ def validate_case(
         tools = discover_tools_via_pool(
             ctx, case_dir, image=image, timeout=discover_timeout, entry=entry,
             pythonpath=pythonpath, server_python=server_python, container_name=discover_name,
-            run_harness=run_harness, kill_container=kill_container, **surface_kwargs(surfaces),
+            run_harness=run_harness, kill_container=kill_container, **surface_kwargs(surfaces), **run_kwargs(run_config),
         )
-        record_discovery(tools)
+        record_discovery(tools, run_config)
 
         attempts = _all_attempts(tools, surfaces)
         if not attempts:
@@ -277,5 +280,6 @@ def validate_case(
         results = run_validate_split(
             case_dir, attempts, jobs=jobs, ctx=ctx, image=image, call_timeout=call_timeout,
             entry=entry, pythonpath=pythonpath, server_python=server_python,
+            **run_kwargs(run_config),
         )
         return attempts_to_findings(case_id, attempts, results)

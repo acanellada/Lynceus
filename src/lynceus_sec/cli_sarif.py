@@ -22,6 +22,8 @@ from lynceus_sec.report import (
     discovery_error_text,
     discovery_warning_text,
     group_findings,
+    run_info_lines,
+    run_info_warnings,
 )
 from lynceus_sec.validator.runner import DEFAULT_ENTRY
 
@@ -222,6 +224,8 @@ def _logical_locations(tool: str, parameter: str | None, surface: str | None = N
 
 DISCOVERY_TRUNCATED_NOTIFICATION_ID = "lynceus/discovery-truncated"
 DISCOVERY_ERROR_NOTIFICATION_ID = "lynceus/discovery-error"
+RUN_CONFIG_NOTIFICATION_ID = "lynceus/run-config"
+RUN_CONFIG_WARNING_NOTIFICATION_ID = "lynceus/run-config-untested"
 
 _SURFACE_NOUN = {None: "la herramienta", "prompt": "el prompt", "resource": "el resource"}
 
@@ -325,6 +329,7 @@ def build_sarif_report(
     environment: EnvironmentInfo,
     discovery_truncated: list[dict[str, str]] | None = None,
     discovery_errors: list[dict[str, str]] | None = None,
+    run_config: dict | None = None,
 ) -> dict:
     """`inconclusive_by_class` y `positive_controls_by_class` no generan
     `result`: un intento inconcluso no es un hallazgo ni una capacidad.
@@ -371,6 +376,17 @@ def build_sarif_report(
         }
         for item in discovery_errors or []
     ]
+    if run_config:
+        # Los parámetros fijados no se atacaron: sin esto, un SARIF sin alertas
+        # parecería cubrirlos. Los avisos (un `*`, o una entrada sin coincidencias) van como warning.
+        notifications += [
+            {"level": "note", "message": {"text": line}, "descriptor": {"id": RUN_CONFIG_NOTIFICATION_ID}}
+            for line in run_info_lines(run_config)
+        ] + [
+            {"level": "warning", "message": {"text": text}, "descriptor": {"id": RUN_CONFIG_WARNING_NOTIFICATION_ID}}
+            for text in run_info_warnings(run_config)
+        ]
+        run["properties"] = {"runConfig": run_config}
     if notifications:
         # Sin esto un scan parcial parecería limpio en code scanning.
         run["invocations"] = [{"executionSuccessful": True, "toolExecutionNotifications": notifications}]

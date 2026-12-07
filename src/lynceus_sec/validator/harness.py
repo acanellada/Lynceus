@@ -64,6 +64,13 @@ el `PYTHONPATH` del servidor analizado (reenviado desde `os.environ`, ver
 ver `_resolve_interpreter`; por defecto el propio intérprete del harness) son los
 únicos ejes configurables; el resto de protecciones del sandbox no cambia. El
 harness mismo siempre corre con el Python por defecto de la imagen.
+
+`--run-config <json>` (ver `core/run_config.py`; lo pasa `runner.py` solo si hay
+configuración) añade a ese servidor, y solo a él, argumentos de línea de órdenes
+(`server_args`) y variables de entorno (`server_env`), y prepara antes de cada
+arranque unas `fixtures` bajo `/tmp` con un vocabulario cerrado (`dir`, `file`,
+`git_repo`; sin scripts). Los valores son ficticios y los valida el anfitrión.
+Sin la opción, el harness hace exactamente lo de siempre.
 """
 
 import argparse
@@ -71,6 +78,8 @@ import asyncio
 import faulthandler
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -106,10 +115,41 @@ def _ensure_under_tmp(path: str, *, what: str) -> Path:
     return normalized
 
 
+def _parse_run_config_arg(raw: str) -> dict[str, Any]:
+    """Comprobación mínima de la forma (el anfitrión ya validó el contenido)."""
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) - {"server_args", "server_env", "fixtures"}:
+        raise TypeError("se esperaba un objeto con server_args, server_env y/o fixtures")
+    if not all(isinstance(item, str) for item in data.get("server_args", [])):
+        raise TypeError("server_args debe ser una lista de cadenas")
+    env = data.get("server_env", {})
+    if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+        raise TypeError("server_env debe ser un objeto de cadenas")
+    if not isinstance(data.get("fixtures", []), list):
+        raise TypeError("fixtures debe ser una lista")
+    return data
+
+
 def _prepare_home() -> None:
     """Crea $HOME (o el valor por defecto) si no existe, antes de arrancar cualquier servidor."""
     home = _ensure_under_tmp(os.environ.get("HOME", _DEFAULT_HOME), what="HOME")
     home.mkdir(parents=True, exist_ok=True)
+
+
+# Configuración de ejecución del servidor (`--run-config`); vacía = comportamiento de siempre.
+# Se fija una vez en `main` y la leen `_server_params` y `_prepare_fixtures`.
+_RUN: dict[str, Any] = {}
+
+_FIXTURE_GIT_TIMEOUT = 20.0
+_FIXTURE_GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_AUTHOR_NAME": "lynceus",
+    "GIT_AUTHOR_EMAIL": "lynceus@example.invalid",
+    "GIT_COMMITTER_NAME": "lynceus",
+    "GIT_COMMITTER_EMAIL": "lynceus@example.invalid",
+}
 
 
 def _server_env() -> dict[str, str] | None:
@@ -120,7 +160,61 @@ def _server_env() -> dict[str, str] | None:
     SDK). Por eso basta con reenviar `PYTHONPATH` si está fijado: `HOME` y el
     resto de variables por defecto llegan igual al servidor analizado."""
     pythonpath = os.environ.get("PYTHONPATH")
-    return {"PYTHONPATH": pythonpath} if pythonpath else None
+    env: dict[str, str] = {"PYTHONPATH": pythonpath} if pythonpath else {}
+    # Variables ficticias declaradas en `[run].env`: solo para el servidor.
+    env.update(_RUN.get("server_env", {}))
+    return env or None
+
+
+def _server_params(server_path: str, interpreter: str) -> StdioServerParameters:
+    """Cómo se arranca el servidor analizado: su intérprete, su fichero y, si
+    hay `[run]`, sus argumentos (tras el fichero) y su entorno."""
+    return StdioServerParameters(
+        command=interpreter, args=[server_path, *_RUN.get("server_args", [])], env=_server_env(),
+    )
+
+
+def _git_fixture(path: Path, fixture: dict[str, Any]) -> None:
+    """`git init` y un único commit con los ficheros de la fixture. Solo
+    órdenes `git` con argumentos fijos y entorno limpio (sin configuración
+    global ni hooks); el contenido es texto plano que decide el manifiesto."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), **_FIXTURE_GIT_ENV}
+    steps = (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "add", "-A"],
+        ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+         "commit", "-q", "--no-verify", "-m", fixture.get("message", "lynceus fixture")],
+    )
+    for command in steps:
+        proc = subprocess.run(
+            command, cwd=path, env=env, capture_output=True, text=True, timeout=_FIXTURE_GIT_TIMEOUT, check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"fixture git_repo: {' '.join(command[:2])} falló: {proc.stderr.strip()[:200]}")
+
+
+def _prepare_fixtures() -> None:
+    """Recrea las fixtures de `[run]` (borra lo que hubiera en su ruta): cada
+    arranque del servidor las encuentra en su estado inicial, aunque el
+    intento anterior las hubiera modificado."""
+    for fixture in _RUN.get("fixtures", []):
+        path = _ensure_under_tmp(fixture["path"], what="fixture.path")
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path)
+        kind = fixture["kind"]
+        if kind == "file":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(fixture["content"])
+            continue
+        path.mkdir(parents=True, exist_ok=True)
+        for name, text in fixture.get("files", {}).items():
+            target = _ensure_under_tmp(str(path / name), what="fixture.files")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        if kind == "git_repo":
+            _git_fixture(path, fixture)
 
 
 def _describe(exc: BaseException) -> str:
@@ -326,7 +420,8 @@ async def _list_surfaces(server_path: str, interpreter: str, surfaces: tuple[str
     cuelga). Un fallo en una superficie nueva no tira el descubrimiento de
     las tools: queda en `errors`. Los nombres y URIs vienen del servidor
     analizado: no confiables."""
-    params = StdioServerParameters(command=interpreter, args=[server_path], env=_server_env())
+    _prepare_fixtures()
+    params = _server_params(server_path, interpreter)
     payload: dict[str, Any] = {}
     truncated: dict[str, str] = {}
     errors: dict[str, str] = {}
@@ -398,8 +493,9 @@ async def _call_once(server_path: str, attempt: dict[str, Any], interpreter: str
         canary_path.write_text(canary_content)
 
     _prepare_symlink(attempt)
+    _prepare_fixtures()
 
-    params = StdioServerParameters(command=interpreter, args=[server_path], env=_server_env())
+    params = _server_params(server_path, interpreter)
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         calls = attempt.get("calls")
@@ -587,10 +683,21 @@ def main() -> int:
     parser.add_argument("--total-timeout", type=float, default=60.0)
     parser.add_argument("--server-python", default=None)
     parser.add_argument(
+        "--run-config", default=None,
+        help="JSON con server_args, server_env y fixtures (ver el docstring del módulo y core/run_config.py).",
+    )
+    parser.add_argument(
         "--surfaces", default="tools",
         help="Solo en modo list: superficies a descubrir, separadas por comas (tools, prompts, resources).",
     )
     args = parser.parse_args()
+
+    if args.run_config is not None:
+        try:
+            _RUN.update(_parse_run_config_arg(args.run_config))
+        except (ValueError, TypeError) as exc:
+            print(json.dumps({"error": f"--run-config no válido: {exc}"}))
+            return 1
 
     surfaces = tuple(part for part in args.surfaces.split(",") if part)
     unknown = [surface for surface in surfaces if surface not in _ALL_SURFACES]

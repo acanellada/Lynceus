@@ -47,9 +47,9 @@ Las herramientas y los parámetros se descubren con `list_tools`, como con cualq
 
 ## Resultados
 
-Benchmark propio de 30 casos: 10 por clase, 5 vulnerables y 5 corregidos. 24 son casos de tools (8 por clase) y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=15 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 24 casos de tools, da **tp=12 fp=0 fn=0**.
+Benchmark propio de 34 casos: 12 de inyección de comandos, 10 de path traversal y 12 de SSRF, la mitad vulnerables y la mitad corregidos. 28 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=17 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 28 casos de tools, da **tp=14 fp=0 fn=0**.
 
-Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0; la de validación dinámica es la de esta versión con `--surfaces tools`:
+Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0 (no se ha repetido con los casos posteriores, `cmdi-06` y `ssrf-06`); la de validación dinámica es la de esta versión con `--surfaces tools`, que da 1,00 / 1,00 en las tres clases tanto en esos 24 casos como en los 28:
 
 | Clase | Reglas de Semgrep (precisión / recall) | Validación dinámica (precisión / recall) |
 |---|---|---|
@@ -81,9 +81,9 @@ Este caso destapó un falso positivo en la versión anterior de Lynceus (el cana
 | `run_command` | Capacidad por diseño: ejecuta comandos a propósito, así que no se reporta como inyección |
 | Las otras siete | Sin hallazgos |
 
-### Tercer servidor real: SSRF en `mcp-server-fetch` (issue #4838, sin CVE)
+### Tercer servidor real: SSRF en `mcp-server-fetch` (issue #4838)
 
-Este fallo no tiene CVE asignado: se reportó y corrigió como el [issue #4838](https://github.com/modelcontextprotocol/servers/issues/4838). Una versión anterior de este documento le atribuía por error el CVE-2025-65513, que corresponde a otro proyecto (`zcaceres/fetch-mcp`); ver la nota de corrección en `docs/landscape.md`.
+Este fallo se reportó y corrigió como el [issue #4838](https://github.com/modelcontextprotocol/servers/issues/4838). Referencia pública: CVE-2026-104120 (asignado por VulDB; describe SSRF en `fetch_url` de la Fetch Tool hasta 2026.6.4, sin versión corregida declarada); relacionado con el issue #4838 a través del PR #4890. El aviso nombra la función `fetch_url` de la tool `fetch` y no menciona el prompt `fetch`. Una versión anterior de este documento le atribuía por error el CVE-2025-65513, que corresponde a otro proyecto (`zcaceres/fetch-mcp`); ver la nota de corrección en `docs/landscape.md`.
 
 `mcp-server-fetch`, el servidor de referencia oficial para descargar páginas web, no comprobaba a qué dirección se conectaba. La versión de octubre de 2026 rechaza por defecto las IP privadas, de loopback y de metadatos. Cada versión se analiza con su propio entorno: la vulnerable con el SDK de MCP 1.6.0 y la corregida con el 2.3.0.
 
@@ -92,7 +92,7 @@ Este fallo no tiene CVE asignado: se reportó y corrigió como el [issue #4838](
 | Marzo de 2025 (vulnerable) | SSRF confirmada: el receptor recibió la petición por nombre y por IP |
 | 2026.10.10 (corregida) | Sin hallazgos |
 
-Con este caso, Lynceus ha reproducido una vulnerabilidad real de cada una de sus tres clases (dos con CVE y una reportada públicamente sin CVE), y en dos de ellas ha distinguido la versión vulnerable de su corrección.
+Con este caso, Lynceus ha reproducido una vulnerabilidad real de cada una de sus tres clases (dos con CVE y una reportada como issue, relacionada con el CVE-2026-104120), y en dos de ellas ha distinguido la versión vulnerable de su corrección.
 
 ### Medición sobre casos reales
 
@@ -108,7 +108,7 @@ Los tres casos anteriores están descritos en `benchmark/real/`, con el commit e
 
 Resultado global con `--surfaces tools`: precisión 1,00 y recall 1,00 (4 verdaderos positivos, 0 falsos positivos, 0 falsos negativos). El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Cinco versiones siguen siendo una muestra pequeña.
 
-Con las superficies por defecto (`tools,prompts`) la suite real da **tp=5 fp=0 fn=0**: el quinto es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original; está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` el resultado es el de la tabla (**tp=4 fp=0 fn=0**).
+Con las superficies por defecto (`tools,prompts`) la suite real da **tp=5 fp=0 fn=0**: el quinto es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original (el CVE-2026-104120 tampoco lo menciona); está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` el resultado es el de la tabla (**tp=4 fp=0 fn=0**).
 
 ## Inicio rápido
 
@@ -167,6 +167,33 @@ uv run lynceus bench --classes command_injection
 | `--entry` | `scan` | Fichero con el que arranca el servidor, relativo a la carpeta. Por defecto, `server.py`. |
 | `--pythonpath` | `scan` | Carpeta (relativa, repetible) que se añade al `PYTHONPATH` del servidor. |
 | `--image` | `scan` | Imagen creada con `lynceus build`, con las dependencias del servidor. |
+| `--run-config` | `scan` | TOML con una tabla `[run]`: argumentos y variables de entorno ficticios del servidor, parámetros fijados (no se atacan) y fixtures bajo `/tmp` del sandbox. Ver «Configuración de ejecución del servidor». |
+
+### Configuración de ejecución del servidor
+
+Algunos servidores no arrancan sin un argumento (`--token`), una variable de entorno o un repositorio que exista, o solo llegan al código vulnerable con un valor concreto en un parámetro (`repo_path`, `access_token`). `--run-config` (y la tabla `[run]` de los manifiestos de `benchmark/real/`, o el bloque `run:` del `labels.yaml` de un caso) lo declara:
+
+```toml
+[run]
+args = ["--fb-token", "DUMMY-fb-token"]        # argv del servidor
+[run.env]
+FB_APP_ID = "DUMMY-app-id"                      # entorno del servidor
+
+[[run.fixed]]                                   # estos parámetros NO se atacan
+tool = "git_diff"                               # obligatorio; "*" = todas las tools (explícito)
+parameter = "repo_path"
+value = "/tmp/lynceus-fixture/repo"
+
+[[run.fixtures]]                                # preparación bajo /tmp del sandbox
+kind = "git_repo"                               # dir | file | git_repo
+path = "/tmp/lynceus-fixture/repo"
+files = { "README.md" = "fixture" }
+```
+
+- **Los valores son siempre ficticios.** Si la clave se llama como un secreto (`token`, `secret`, `password`, `api_key`, `authorization`...), el valor debe empezar por `DUMMY`; además se rechaza cualquier valor que parezca una credencial real. Los valores son literales: no se expande ninguna variable ni se lee el entorno del anfitrión.
+- **Un parámetro fijado no se prueba.** Aparece en la terminal, el HTML, el JSON (`run_config`) y el SARIF, y un `tool = "*"` se destaca con un aviso. «Sin hallazgos» no cubre esos parámetros; una entrada que no coincide con ninguna tool se señala.
+- **El sandbox no cambia.** Los argumentos y el entorno llegan solo al servidor analizado, por el harness; las fixtures las crea el harness dentro del contenedor (`/tmp`, sin scripts, un repositorio git con un solo commit sin hooks). Sin `[run]`, el comando de Docker es idéntico al de siempre.
+- En un manifiesto, `[versions.run]` sustituye al `[run]` entero para esa versión.
 
 ### Formato del informe: campo `surface`
 
@@ -193,7 +220,7 @@ El formato se desactiva solo si existe la variable `NO_COLOR` o si la salida no 
 - **Un prompt vulnerable hace que `scan` salga con 1.** Un servidor con tools limpias y un prompt vulnerable salía antes con 0 y ahora sale con 1. Si tu pipeline depende de ese código, revisa los resultados nuevos o fija `--surfaces tools`.
 - **Alertas nuevas, no cambiadas.** Un hallazgo de prompt lleva `surface: "prompt"` y una huella SARIF distinta de la de una tool: las alertas ya abiertas de tools no se cierran ni se duplican.
 - **Más intentos.** Cada argumento de texto de cada prompt es un intento más; un servidor sin prompts no cuesta nada.
-- **Métricas del benchmark.** `lynceus bench` da 15 verdaderos positivos (12 con `--surfaces tools`) y `lynceus bench --suite real` da 5 (4 con `--surfaces tools`).
+- **Métricas del benchmark.** `lynceus bench` da 17 verdaderos positivos (14 con `--surfaces tools`) y `lynceus bench --suite real` da 5 (4 con `--surfaces tools`).
 
 ## Integración con CI
 

@@ -31,6 +31,8 @@ from lynceus_sec.report import (
     format_reproduction,
     group_findings,
     positive_control_summary_phrase,
+    run_info_lines,
+    run_info_warnings,
     summarize_positive_controls,
     surface_label,
 )
@@ -278,6 +280,7 @@ def build_html_report(
     environment: EnvironmentInfo,
     discovery_truncated: list[dict[str, str]] | None = None,
     discovery_errors: list[dict[str, str]] | None = None,
+    run_config: dict | None = None,
 ) -> str:
     vulnerabilities_confirmed = len(group_findings(findings))
     techniques_confirmed = len(findings)
@@ -297,6 +300,17 @@ def build_html_report(
         for text in [discovery_warning_text(item) for item in discovery_truncated or []]
         + [discovery_error_text(item) for item in discovery_errors or []]
     )
+
+    run_block = ""
+    if run_config:
+        items = "".join(f"<li>{html.escape(line)}</li>" for line in run_info_lines(run_config))
+        warnings = "".join(
+            f'<section class="warning"><p>⚠️ <strong>Parámetros sin probar.</strong> {html.escape(text)}</p></section>'
+            for text in run_info_warnings(run_config)
+        )
+        run_block = (
+            f'<section><h2>⚙️ Configuración de ejecución del servidor</h2><ul>{items}</ul></section>{warnings}'
+        )
 
     return f"""<!doctype html>
 <html lang="es">
@@ -325,6 +339,8 @@ def build_html_report(
   </section>
 
   {discovery_block}
+
+  {run_block}
 
   <section>
     <h2>🔍 Vulnerabilidades</h2>
