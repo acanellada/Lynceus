@@ -3,7 +3,11 @@ from pathlib import Path
 from lynceus_sec.core.model import ReproductionCall
 from lynceus_sec.validator import cmdi
 from lynceus_sec.validator.cmdi import attempts_to_findings, build_attempts
-from lynceus_sec.validator.payloads import build_payloads, build_probe_payload
+from lynceus_sec.validator.payloads import (
+    build_payloads,
+    build_probe_payload,
+    build_read_payloads,
+)
 
 TOOL = {
     "name": "git_log",
@@ -24,8 +28,9 @@ def test_build_attempts_covers_every_string_param_with_every_payload_plus_probe(
     payload_count = len(build_payloads())
 
     # "ref" (obligatorio) y "note" (opcional) son los dos parámetros string;
-    # por cada uno, todas las cargas de inyección más una sonda de capacidad.
-    assert len(attempts) == 2 * (payload_count + 1)
+    # por cada uno, todas las cargas de inyección, las de inyección de
+    # argumentos que leen ficheros y una sonda de capacidad.
+    assert len(attempts) == 2 * (payload_count + len(build_read_payloads()) + 1)
     assert {a["parameter"] for a in attempts} == {"ref", "note"}
 
 
@@ -44,7 +49,7 @@ def test_injection_attempts_are_tagged_with_injection_kind():
     attempts = build_attempts([TOOL])
 
     injections = [a for a in attempts if a["kind"] == "injection"]
-    assert len(injections) == 2 * len(build_payloads())
+    assert len(injections) == 2 * (len(build_payloads()) + len(build_read_payloads()))
 
 
 def test_build_probe_payload_has_no_metacharacters_or_prefix():
@@ -384,7 +389,7 @@ def test_validate_case_splits_attempts_across_multiple_containers_when_jobs_abov
     finally:
         ctx.shutdown()
 
-    total_attempts = 2 * (len(build_payloads()) + 1)  # "ref" y "note", ver TOOL arriba
+    total_attempts = 2 * (len(build_payloads()) + len(build_read_payloads()) + 1)  # "ref" y "note", ver TOOL arriba
     assert len(container_names) == 3
     assert len(set(container_names)) == 3  # un contenedor distinto por trozo
     assert sum(attempt_counts) == total_attempts

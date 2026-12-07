@@ -1,0 +1,3 @@
+case: cmdi-08-echo
+vulnerabilities: []
+notes: "Control negativo: devuelve su entrada tal cual. Con las cargas de lectura de argumentos, la respuesta repite la RUTA del canario (`--pathspec-from-file=/tmp/lynceus-canary-...`), nunca su contenido, así que no puede confundirse con una lectura."

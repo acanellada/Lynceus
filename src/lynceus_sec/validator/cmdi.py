@@ -20,6 +20,7 @@ from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
 from lynceus_sec.core.run_config import RunConfig, run_kwargs
 from lynceus_sec.validator.common import (
     DEFAULT_SURFACES,
+    ENVIRONMENT_MARKERS,
     base_arguments,
     discover_tools_via_pool,
     new_sandbox_container_name,
@@ -29,7 +30,11 @@ from lynceus_sec.validator.common import (
     subject_of,
     surface_kwargs,
 )
-from lynceus_sec.validator.payloads import build_payloads, build_probe_payload
+from lynceus_sec.validator.payloads import (
+    build_payloads,
+    build_probe_payload,
+    build_read_payloads,
+)
 from lynceus_sec.validator.runner import (
     DEFAULT_ENTRY,
     DEFAULT_IMAGE,
@@ -100,7 +105,39 @@ def build_attempts(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "arguments": arguments,
                     }
                 )
+            for read in build_read_payloads():
+                arguments = base_arguments(tool, skip=param)
+                arguments[param] = read.value
+                attempts.append(
+                    {
+                        "id": uuid.uuid4().hex,
+                        "kind": "injection",
+                        "tool": tool["name"],
+                        "parameter": param,
+                        "technique": read.technique,
+                        "payload": read.value,
+                        "canary_path": read.canary_path,
+                        "canary_content": read.canary_content,
+                        "decoy_path": read.decoy_path,
+                        "decoy_content": read.decoy_content,
+                        # Un tar o git que lee el fichero responde «No such file or directory»
+                        # por cada línea: es la respuesta normal, no un fallo de entorno.
+                        "environment_markers": ENVIRONMENT_MARKERS,
+                        "arguments": arguments,
+                    }
+                )
     return attempts
+
+
+def _evidence(attempt: dict[str, Any]) -> str:
+    """Un canario de lectura (opción que hace leer un fichero) se confirma por
+    su contenido en la respuesta, sin el del señuelo; el resto, por el fichero creado."""
+    if attempt.get("canary_content") is not None:
+        return (
+            f"Contenido del canario leído en la respuesta: {attempt['canary_content']!r} "
+            "(el contenido del señuelo no apareció)"
+        )
+    return f"Canario creado en {attempt['canary_path']}"
 
 
 def _confirmation(attempt: dict[str, Any]) -> dict[str, Any]:
@@ -108,7 +145,7 @@ def _confirmation(attempt: dict[str, Any]) -> dict[str, Any]:
     return {
         "technique": attempt["technique"],
         "payload": attempt["payload"],
-        "evidence": f"Canario creado en {attempt['canary_path']}",
+        "evidence": _evidence(attempt),
         "reproduction": [
             ReproductionCall(tool=attempt["tool"], arguments=attempt["arguments"], surface=attempt.get("surface"))
         ],
@@ -189,7 +226,7 @@ def attempts_to_findings(
                             f"{attempt['parameter']!r} de {subject_of(attempt)} "
                             f"({attempt['technique']})"
                         ),
-                        evidence=f"Canario creado en {attempt['canary_path']}",
+                        evidence=_evidence(attempt),
                         validated=True,
                         parameter=attempt["parameter"],
                         technique=attempt["technique"],

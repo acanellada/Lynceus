@@ -1,0 +1,3 @@
+case: cmdi-10-tmpdump
+vulnerabilities: []
+notes: "Control negativo: devuelve el contenido de todos los ficheros de /tmp, referencie o no la carga. El canario de una carga de lectura aparece en la respuesta aunque la carga no lo haya leído; el señuelo (otro fichero de /tmp que ninguna carga nombra) aparece también, y por eso no se confirma. Sin el señuelo sería un falso positivo."

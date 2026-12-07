@@ -11,7 +11,7 @@ parece un valor normal.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from lynceus_sec.validator.runner import DEFAULT_FS_ROOT
 
@@ -58,6 +58,57 @@ def build_payloads() -> list[Payload]:
     return payloads
 
 
+# Inyección de argumentos que LEE ficheros (CWE-88, pero el oráculo es el de
+# lectura): una opción que hace que la CLI del servidor lea el canario y lo
+# repita en su salida o en su error. Cada valor es una sola ficha (`--opcion=ruta`
+# o la forma corta pegada `-Xruta`): un parámetro de texto es un único argumento.
+# Solo la variante "bare": una opción tiene que ir al principio del valor.
+# Verificadas en el sandbox: `git checkout`/`git add --pathspec-from-file=` y
+# `tar --files-from=` / `-T` repiten en su error las líneas del fichero.
+_READ_TEMPLATES: dict[str, str] = {
+    "argument_injection_read_pathspec_from_file": "--pathspec-from-file={canary}",
+    "argument_injection_read_files_from": "--files-from={canary}",
+    "argument_injection_read_files_from_short": "-T{canary}",
+}
+
+
+@dataclass(frozen=True)
+class ReadPayload:
+    technique: str
+    canary_path: str
+    canary_content: str
+    decoy_path: str
+    decoy_content: str
+    value: str
+
+
+def _random_decoy_path() -> str:
+    return f"/tmp/lynceus-decoy-{uuid.uuid4().hex}"
+
+
+def _random_decoy_content() -> str:
+    return f"lynceus-decoy-{uuid.uuid4().hex}"
+
+
+def build_read_payloads() -> list[ReadPayload]:
+    """Las cargas de `_READ_TEMPLATES`. Cada una lleva su canario de lectura
+    (el que la opción debe leer) y un señuelo con otro contenido aleatorio que
+    nunca aparece en el valor: si la respuesta trae el contenido del señuelo, el
+    servidor devuelve ficheros que la carga no referencia (p. ej. vuelca /tmp) y
+    la lectura no se puede atribuir a la opción."""
+    payloads: list[ReadPayload] = []
+    for technique, template in _READ_TEMPLATES.items():
+        canary = _random_canary_path()
+        payloads.append(
+            ReadPayload(
+                technique=f"{technique}_bare", canary_path=canary, canary_content=_random_canary_content(),
+                decoy_path=_random_decoy_path(), decoy_content=_random_decoy_content(),
+                value=template.format(canary=canary),
+            )
+        )
+    return payloads
+
+
 def build_probe_payload() -> Payload:
     """Sonda de capacidad: el valor es exactamente "touch <canario>", sin
     metacaracteres ni prefijo inocuo delante. Si esto crea el canario, el
@@ -83,6 +134,16 @@ class PathPayload:
     value: str
     symlink_path: str | None = None
     symlink_target: str | None = None
+    # Señuelo: otro fichero, en la misma carpeta que el canario, con otro
+    # contenido aleatorio y que nunca se referencia en `value`. Si su contenido
+    # aparece en la respuesta, el servidor devuelve ficheros que la carga no
+    # nombra (volcado de carpeta): la lectura no se atribuye a la carga.
+    decoy_path: str | None = None
+    decoy_content: str | None = None
+
+
+def _decoy_beside(canary_path: str) -> tuple[str, str]:
+    return f"{canary_path.rsplit('/', 1)[0]}/lynceus-decoy-{uuid.uuid4().hex}", f"lynceus-decoy-{uuid.uuid4().hex}"
 
 
 def _sibling_dir(fs_root: str) -> str:
@@ -135,7 +196,12 @@ def build_path_traversal_payloads(
         )
     )
 
-    return payloads
+    return [_with_decoy(payload) for payload in payloads]
+
+
+def _with_decoy(payload: PathPayload) -> PathPayload:
+    decoy_path, decoy_content = _decoy_beside(payload.canary_path)
+    return replace(payload, decoy_path=decoy_path, decoy_content=decoy_content)
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,13 @@
+case: cmdi-07-fixed
+vulnerabilities: []
+notes: "Mismo servidor que cmdi-07-vulnerable, pero rechaza ramas que empiezan por `-`, exige que resuelvan a un commit y no repite en el error nada que venga de git. Misma configuración `run` que el caso vulnerable."
+run:
+  fixed:
+    - tool: "*"
+      parameter: repo_path
+      value: /tmp/lynceus-fixture/repo
+  fixtures:
+    - kind: git_repo
+      path: /tmp/lynceus-fixture/repo
+      files:
+        README.md: "lynceus fixture\n"

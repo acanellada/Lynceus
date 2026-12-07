@@ -1,0 +1,17 @@
+case: cmdi-07-vulnerable
+vulnerabilities:
+  - class: command_injection
+    tool: git_checkout
+    file: server.py
+    parameter: branch_name
+notes: "Inyección de argumentos que LEE ficheros (sin shell): branch_name llega a git checkout y acepta --pathspec-from-file=<ruta>, cuyo contenido git repite en el error. Misma configuración `run` que cmdi-06: repo_path fijado y un repositorio de fixture."
+run:
+  fixed:
+    - tool: "*"
+      parameter: repo_path
+      value: /tmp/lynceus-fixture/repo
+  fixtures:
+    - kind: git_repo
+      path: /tmp/lynceus-fixture/repo
+      files:
+        README.md: "lynceus fixture\n"

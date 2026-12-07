@@ -1,0 +1,3 @@
+case: ptrav-06-tmpdump
+vulnerabilities: []
+notes: "Control negativo del señuelo: devuelve el contenido de todos los ficheros de texto bajo /tmp, con independencia de la ruta que reciba. El canario de cada carga (carpeta aparte, carpeta hermana y enlace simbólico) aparece en la respuesta aunque la carga no lo haya leído, pero también el señuelo que está junto a él y que ninguna carga nombra: la lectura no se atribuye a la carga y el intento queda inconcluso. Sin el señuelo sería un falso positivo."

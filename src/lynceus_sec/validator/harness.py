@@ -491,6 +491,13 @@ async def _call_once(server_path: str, attempt: dict[str, Any], interpreter: str
         canary_path = _ensure_under_tmp(attempt["canary_path"], what="canary_path")
         canary_path.parent.mkdir(parents=True, exist_ok=True)
         canary_path.write_text(canary_content)
+    decoy_content = attempt.get("decoy_content")
+    if decoy_content is not None:
+        # Señuelo: otro fichero con contenido aleatorio distinto que ninguna
+        # carga referencia (ver `_run_one_attempt`).
+        decoy_path = _ensure_under_tmp(attempt["decoy_path"], what="decoy_path")
+        decoy_path.parent.mkdir(parents=True, exist_ok=True)
+        decoy_path.write_text(decoy_content)
 
     _prepare_symlink(attempt)
     _prepare_fixtures()
@@ -571,8 +578,17 @@ async def _run_one_attempt(
 
     canary_content = attempt.get("canary_content")
     canary_path = attempt.get("canary_path")
+    decoy_leaked = False
     if canary_content is not None:
         canary_exists = canary_content in response_text
+        decoy_content = attempt.get("decoy_content")
+        if canary_exists and decoy_content is not None and decoy_content in response_text:
+            # El servidor devolvió también un fichero que la carga no referencia
+            # (p. ej. vuelca la carpeta): el contenido del canario no prueba que
+            # la carga lo leyera, ni se puede descartar. La prueba no pudo decidir:
+            # inconcluso (no «no confirmado»), y visible en el informe.
+            canary_exists = False
+            decoy_leaked = True
     elif canary_path is not None:
         canary_exists = Path(canary_path).exists()
         if not canary_exists and protocol_error:
@@ -585,11 +601,17 @@ async def _run_one_attempt(
 
     error_kind = "protocol" if protocol_error else ("tool" if tool_error else None)
     environment_markers = attempt.get("environment_markers", _ENV_ERROR_MARKERS)
-    return _classify_attempt(
+    result = _classify_attempt(
         attempt["id"], canary_exists, error_kind, protocol_error or tool_error,
         environment_markers=environment_markers,
     )
+    if decoy_leaked:
+        # Gana a cualquier otra clasificación del intento (también a un error de la tool).
+        result = {"id": attempt["id"], "status": "inconclusive", "detail": DECOY_LEAKED_DETAIL}
+    return result
 
+
+DECOY_LEAKED_DETAIL = "lectura no atribuible a la carga: apareció también el contenido del señuelo"
 
 PROGRESS_PREFIX = "LYNCEUS_PROGRESS"
 

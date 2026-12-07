@@ -13,9 +13,11 @@ PROMPT_CASES = {
     "path_traversal": "ptrav-05",
     "ssrf": "ssrf-05",
 }
-# Casos de tools vulnerables por clase (cada uno con su corregido): `cmdi-06` y
-# `ssrf-06` son de tools y llevan `run:` en su labels.yaml, así que reciben `run_config`.
-TOOL_VULNERABLE_CASES = {"command_injection": 5, "path_traversal": 4, "ssrf": 5}
+# Casos de tools por clase y, de ellos, los vulnerables: `cmdi-06`/`cmdi-07` y
+# `ssrf-06` son de tools y llevan `run:` en su labels.yaml, así que reciben `run_config`;
+# `cmdi-08` a `cmdi-10` y `ptrav-06` son controles negativos (sin etiquetas).
+TOOL_CASES = {"command_injection": 15, "path_traversal": 9, "ssrf": 10}
+TOOL_VULNERABLE_CASES = {"command_injection": 6, "path_traversal": 4, "ssrf": 5}
 
 
 def _without_run_config(kwargs):
@@ -62,7 +64,7 @@ def test_default_surfaces_skip_the_prompt_cases_and_their_labels(seen_cases, cla
 
     names = [name for name, _kwargs in seen_cases]
     assert not any(name.startswith(PROMPT_CASES[class_name]) for name in names)
-    assert len(names) == 2 * TOOL_VULNERABLE_CASES[class_name]
+    assert len(names) == TOOL_CASES[class_name]
     assert all(_without_run_config(kwargs) == {} for _name, kwargs in seen_cases)  # llamada idéntica a la de siempre
     assert not any(case_id.startswith(PROMPT_CASES[class_name]) for case_id in result.labels)
     assert (result.metrics.tp, result.metrics.fp, result.metrics.fn) == (0, 0, TOOL_VULNERABLE_CASES[class_name])
@@ -74,7 +76,7 @@ def test_prompts_enabled_runs_the_prompt_cases_with_the_surfaces_argument(seen_c
 
     names = [name for name, _kwargs in seen_cases]
     assert f"{PROMPT_CASES[class_name]}-vulnerable" in names and f"{PROMPT_CASES[class_name]}-fixed" in names
-    assert len(names) == 2 * TOOL_VULNERABLE_CASES[class_name] + 2
+    assert len(names) == TOOL_CASES[class_name] + 2
     assert all(_without_run_config(kwargs) == {"surfaces": ("tools", "prompts")} for _name, kwargs in seen_cases)
     assert result.metrics.fn == TOOL_VULNERABLE_CASES[class_name] + 1
 

@@ -1,0 +1,3 @@
+case: cmdi-09-pathread
+vulnerabilities: []
+notes: "Control negativo: lee un fichero por la ruta que recibe (es lectura arbitraria por diseño, asunto de path traversal, no de inyección de argumentos). Con `--pathspec-from-file=<ruta>` como valor, la ruta no existe y no se devuelve ningún contenido: la validación de comandos no debe tomarlo por una inyección."

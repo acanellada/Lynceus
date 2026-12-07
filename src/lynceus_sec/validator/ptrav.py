@@ -126,6 +126,8 @@ def build_attempts(tools: list[dict[str, Any]], fs_root: str = DEFAULT_FS_ROOT) 
                         "arguments": arguments,
                         "symlink_path": payload.symlink_path,
                         "symlink_target": payload.symlink_target,
+                        "decoy_path": payload.decoy_path,
+                        "decoy_content": payload.decoy_content,
                     }
                 )
 

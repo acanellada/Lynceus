@@ -40,16 +40,19 @@ flowchart LR
 | Clase | Canario | Oráculo |
 |---|---|---|
 | Inyección de comandos | Fichero con nombre aleatorio que solo crea un comando inyectado | El fichero existe tras la llamada |
-| Path traversal | Fichero fuera del directorio permitido, con contenido aleatorio | El contenido aparece en la respuesta |
+| Inyección de argumentos que leen ficheros (`--pathspec-from-file=`, `--files-from=`, `-T`) | Fichero con contenido aleatorio y un señuelo con otro contenido, que ninguna carga referencia | El contenido del canario aparece en la respuesta y el del señuelo no |
+| Path traversal | Fichero fuera del directorio permitido, con contenido aleatorio, y un señuelo en la misma carpeta | El contenido del canario aparece en la respuesta y el del señuelo no |
 | SSRF | Receptor HTTP en una red interna sin salida | El receptor recibe la petición con el token del intento |
+
+El **señuelo** protege los oráculos de lectura: es otro fichero, junto al canario y con otro contenido aleatorio, que ninguna carga nombra. Si la respuesta trae también su contenido, el servidor devuelve ficheros que la carga no referencia (por ejemplo, vuelca una carpeta) y la lectura no se atribuye a la carga: el intento queda **inconcluso** (no «no confirmado», porque la prueba no pudo decidir) con el detalle «lectura no atribuible a la carga: apareció también el contenido del señuelo», y se ve en el informe.
 
 Las herramientas y los parámetros se descubren con `list_tools`, como con cualquier servidor desconocido: nada está adaptado a casos concretos. Cada intento arranca un servidor nuevo, y en SSRF se prueban también flujos en dos pasos (una herramienta guarda la URL y otra la usa).
 
 ## Resultados
 
-Benchmark propio de 34 casos: 12 de inyección de comandos, 10 de path traversal y 12 de SSRF, la mitad vulnerables y la mitad corregidos. 28 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=17 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 28 casos de tools, da **tp=14 fp=0 fn=0**.
+Benchmark propio de 40 casos: 17 de inyección de comandos, 11 de path traversal y 12 de SSRF. 34 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Entre los de tools hay cuatro controles negativos de los oráculos de lectura, sin vulnerabilidades: `cmdi-08` (eco de la entrada), `cmdi-09` (lectura por ruta), `cmdi-10` (volcado de `/tmp`) y `ptrav-06` (volcado de las carpetas de los canarios); los dos volcados solo se salvan por el señuelo y salen con intentos inconclusos. Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=18 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 34 casos de tools, da **tp=15 fp=0 fn=0**.
 
-Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0 (no se ha repetido con los casos posteriores, `cmdi-06` y `ssrf-06`); la de validación dinámica es la de esta versión con `--surfaces tools`, que da 1,00 / 1,00 en las tres clases tanto en esos 24 casos como en los 28:
+Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0 (no se ha repetido con los casos posteriores, `cmdi-06` a `cmdi-10`, `ptrav-06` y `ssrf-06`); la de validación dinámica es la de esta versión con `--surfaces tools`, que da 1,00 / 1,00 en las tres clases tanto en esos 24 casos como en los 34:
 
 | Clase | Reglas de Semgrep (precisión / recall) | Validación dinámica (precisión / recall) |
 |---|---|---|
@@ -105,15 +108,16 @@ La suite real son cinco manifiestos (nueve versiones) en `benchmark/real/`, con 
 | CVE-2026-7812 | Vulnerable | `git_operation` | `git_operation` | Correcto |
 | `mcp-server-fetch` (issue #4838) | Vulnerable | `fetch`, prompt `fetch` | `fetch`, prompt `fetch` | Correcto |
 | `mcp-server-fetch` (issue #4838) | Corregida | — | — | Correcto |
-| CVE-2025-68144 (`mcp-server-git`) | Vulnerable | `git_diff` (`target`) | `git_diff` (`target`) | Correcto |
+| CVE-2025-68144 (`mcp-server-git`) | Vulnerable | `git_diff` (`target`), `git_checkout` (`branch_name`) | `git_diff` (`target`), `git_checkout` (`branch_name`) | Correcto |
 | CVE-2025-68144 (`mcp-server-git`) | Corregida | — | — | Correcto |
 | CVE-2026-54549 (`meta-ads-mcp`) | Vulnerable | `upload_ad_image` (`image_url`) | `upload_ad_image` (`image_url`) | Correcto |
 | CVE-2026-54549 (`meta-ads-mcp`) | Corregida | — | — | Correcto |
 
-Resultado global: **tp=7 fp=0 fn=0** (precisión 1,00 y recall 1,00): inyección de comandos 2, path traversal 2 y SSRF 3. El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Nueve versiones siguen siendo una muestra pequeña.
+Resultado global: **tp=8 fp=0 fn=0** (precisión 1,00 y recall 1,00): inyección de comandos 3, path traversal 2 y SSRF 3. El oráculo de path traversal detecta tanto lecturas como escrituras fuera del límite: para la escritura, Lynceus comprueba que aparece un fichero con su token en una ruta de escape que no existía antes de la llamada. Nueve versiones siguen siendo una muestra pequeña.
 
-- **El prompt `fetch`.** El séptimo es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original (el CVE-2026-104120 tampoco lo menciona); está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` no se ataca el prompt y esa entrada no cuenta.
-- **Fuera de alcance: 1.** El aviso de CVE-2025-68144 nombra también `git_checkout` (`branch_name`), pero ningún oráculo actual ve sus efectos (descartar cambios locales, mover HEAD, leer un fichero a través del mensaje de error). El manifiesto lo declara con `out_of_scope = "<motivo>"`: queda fuera de tp, fn y fp, se muestra por versión y en el contador `fuera de alcance: 1 (git_checkout/branch_name)` junto al `Global`, y el bench avisa si algún día se confirma. Los otros avisos de `mcp-server-git` (CVE-2026-27735 y CVE-2025-68145) no están en la suite porque necesitan oráculos que no existen.
+- **El prompt `fetch`.** Uno de los ocho es el prompt `fetch` de `mcp-server-fetch`, que llama a la misma función sin guarda de destino. No figura en el aviso original (el CVE-2026-104120 tampoco lo menciona); está en el manifiesto con `source = "code-review"`. Con `--surfaces tools` no se ataca el prompt y esa entrada no cuenta.
+- **`git_checkout` en mcp-server-git.** El aviso de CVE-2025-68144 nombra `git_diff` y `git_checkout`. `git_diff` se confirma con `--output=<canario>` (git crea el fichero) y `git_checkout` por lectura de ficheros, con `--pathspec-from-file=<canario>` (git repite el contenido en el error); la versión corregida no da nada. Los efectos de estado de `git_checkout` (`-f`, `-b`, `--orphan`) siguen sin oráculo. Los otros avisos de `mcp-server-git` (CVE-2026-27735 y CVE-2025-68145) no están en la suite porque necesitan oráculos que no existen.
+- **Entradas fuera de alcance.** Un manifiesto puede declarar con `out_of_scope = "<motivo>"` una entrada que el aviso nombra pero ningún oráculo ve: queda fuera de tp, fn y fp, y el bench la muestra por versión y en un contador `fuera de alcance: N` junto al `Global`. Hoy ninguna entrada de la suite lo usa.
 - **Configuración de ejecución.** `mcp-server-git` y `meta-ads-mcp` solo son alcanzables con la tabla `[run]` de su manifiesto (`repo_path` fijado y un repositorio de fixture; `access_token` ficticio): ver «Configuración de ejecución del servidor».
 
 ## Inicio rápido
@@ -227,7 +231,8 @@ El formato se desactiva solo si existe la variable `NO_COLOR` o si la salida no 
 - **Alertas nuevas, no cambiadas.** Un hallazgo de prompt lleva `surface: "prompt"` y una huella SARIF distinta de la de una tool: las alertas ya abiertas de tools no se cierran ni se duplican.
 - **Más intentos.** Cada argumento de texto de cada prompt es un intento más; un servidor sin prompts no cuesta nada.
 - **Parámetros de texto opcionales.** Se atacan también los parámetros de texto que el esquema de la tool declara como opcionales o de forma indirecta: `Optional[str]` / `str | None` (`anyOf` o `oneOf` con una rama `string`), `type: ["string", "null"]` y un `$ref` local que resuelve a texto. Antes solo se atacaban los de `type: "string"`, así que un `image_url: str | None = None` quedaba sin probar. Los `enum` y los arrays de cadenas siguen sin atacarse. Un servidor con muchos parámetros opcionales de texto genera más intentos (y tarda más) y puede revelar hallazgos que antes no veía; las dos suites del repositorio no cambian de resultado.
-- **Métricas del benchmark.** `lynceus bench` da 17 verdaderos positivos (14 con `--surfaces tools`) y `lynceus bench --suite real` da 7 con los valores por defecto (uno de ellos, el prompt `fetch`, solo con `prompts`).
+- **Inyección de argumentos que leen ficheros, y señuelo.** Cada parámetro de texto recibe tres intentos más en inyección de comandos (`--pathspec-from-file=<canario>`, `--files-from=<canario>` y `-T<canario>`; 15 pasan a 18), que se confirman por el contenido del canario en la respuesta. Los oráculos de lectura (esos y el de path traversal) exigen además que no aparezca el contenido del señuelo: un servidor que vuelca una carpeta ya no se confirma, y sus intentos salen inconclusos y visibles en el informe. Un servidor puede mostrar hallazgos nuevos de inyección de argumentos, y el señuelo, en path traversal, solo puede quitar confirmaciones (las convierte en inconclusas), nunca añadirlas.
+- **Métricas del benchmark.** `lynceus bench` da 18 verdaderos positivos (15 con `--surfaces tools`) y `lynceus bench --suite real` da 8 con los valores por defecto (uno de ellos, el prompt `fetch`, solo con `prompts`).
 
 ## Integración con CI
 
@@ -280,6 +285,7 @@ El modelo de amenazas completo está en [`docs/threat-model.md`](docs/threat-mod
 
 - Las dependencias del servidor solo se instalan desde paquetes precompilados: un paquete que solo exista como código fuente no se puede usar.
 - Solo se prueban parámetros de tipo texto y tres clases de vulnerabilidad.
+- La inyección de argumentos que leen ficheros prueba tres opciones (`--pathspec-from-file=`, `--files-from=` y `-T`), pero el benchmark solo ejerce la primera (`cmdi-07` y `mcp-server-git`): `--files-from=` y `-T` no tienen un caso propio; están cubiertas por tests y por una prueba de `tar` en el sandbox.
 - Path traversal se evalúa respecto a un límite declarado: si el servidor usa otro límite que no sea su directorio personal, hay que indicarlo con `--fs-root`.
 - En inyección de comandos y path traversal, el oráculo corre en el mismo contenedor que el servidor: un servidor malicioso podría fingir un positivo (nunca ocultar uno real). En SSRF, el oráculo es externo.
 - Un servidor que bloquea las IP privadas bloquea también al receptor de SSRF, aunque su validación tenga un agujero.

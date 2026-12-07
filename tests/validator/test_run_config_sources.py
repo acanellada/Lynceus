@@ -122,7 +122,10 @@ def test_real_bench_passes_the_versions_run_config_only_when_there_is_one(tmp_pa
 
 def test_cases_with_a_run_block_are_loaded_and_the_others_are_untouched():
     configs = load_case_run_configs(CASES)
-    assert set(configs) == {"cmdi-06-vulnerable", "cmdi-06-fixed", "ssrf-06-vulnerable", "ssrf-06-fixed"}
+    assert set(configs) == {
+        "cmdi-06-vulnerable", "cmdi-06-fixed", "cmdi-07-vulnerable", "cmdi-07-fixed",
+        "ssrf-06-vulnerable", "ssrf-06-fixed",
+    }
     assert configs["cmdi-06-vulnerable"].fixed[0].wildcard
     assert configs["cmdi-06-vulnerable"].fixtures[0].kind == "git_repo"
     assert configs["ssrf-06-vulnerable"].args == ["--api-token", "DUMMY-ssrf-06"]
@@ -160,7 +163,7 @@ def test_the_benchmark_calls_cases_with_run_config_only_when_they_declare_one(mo
     bench.run_class_benchmark("command_injection")
     assert seen["cmdi-06-vulnerable"]["run_config"].fixtures[0].path == "/tmp/lynceus-fixture/repo"
     assert seen["cmdi-06-fixed"]["run_config"].fixed[0].parameter == "repo_path"
-    assert all("run_config" not in kwargs for name, kwargs in seen.items() if not name.startswith("cmdi-06"))
+    assert all("run_config" not in kwargs for name, kwargs in seen.items() if not name.startswith(("cmdi-06", "cmdi-07")))
 
 
 def test_the_new_cases_are_complete():
