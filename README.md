@@ -11,7 +11,7 @@
 
 Lynceus analiza servidores MCP (Model Context Protocol) y **solo reporta los fallos de implementación que consigue reproducir** dentro de un sandbox aislado, con la evidencia y la llamada exacta que los reproduce.
 
-> **Estado:** en desarrollo (v0.2.0). Se instala desde el código fuente; no está publicado en PyPI.
+> **Estado:** en desarrollo (v0.3.0). Se instala desde el código fuente; no está publicado en PyPI.
 
 <p align="center">
   <img src="docs/img/lynceus-scan.png" alt="Ejemplo de lynceus scan confirmando una SSRF" width="100%">
@@ -50,7 +50,7 @@ Las herramientas y los parámetros se descubren con `list_tools`, como con cualq
 
 ## Resultados
 
-Benchmark propio de 40 casos: 17 de inyección de comandos, 11 de path traversal y 12 de SSRF. 34 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Entre los de tools hay cuatro controles negativos de los oráculos de lectura, sin vulnerabilidades: `cmdi-08` (eco de la entrada), `cmdi-09` (lectura por ruta), `cmdi-10` (volcado de `/tmp`) y `ptrav-06` (volcado de las carpetas de los canarios); los dos volcados solo se salvan por el señuelo y salen con intentos inconclusos. Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=18 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 34 casos de tools, da **tp=15 fp=0 fn=0**.
+Benchmark propio de 40 casos: 17 de inyección de comandos, 11 de path traversal y 12 de SSRF. 34 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Entre los de tools hay cuatro controles negativos de los oráculos de lectura, sin vulnerabilidades: `cmdi-08` (eco de la entrada), `cmdi-09` (lectura por ruta), `cmdi-10` (volcado de `/tmp`) y `ptrav-06` (volcado recursivo de `/tmp` entero); los dos volcados solo se salvan por el señuelo y salen con intentos inconclusos. Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=18 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 34 casos de tools, da **tp=15 fp=0 fn=0**.
 
 Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0 (no se ha repetido con los casos posteriores, `cmdi-06` a `cmdi-10`, `ptrav-06` y `ssrf-06`); la de validación dinámica es la de esta versión con `--surfaces tools`, que da 1,00 / 1,00 en las tres clases tanto en esos 24 casos como en los 34:
 
@@ -292,11 +292,15 @@ El modelo de amenazas completo está en [`docs/threat-model.md`](docs/threat-mod
 
 ## Hoja de ruta
 
-Hecho: oráculo de escritura para path traversal, salida SARIF, GitHub Action y ataque a prompts (v0.2.0).
+Hecho:
+
+- v0.2.0: oráculo de escritura para path traversal, salida SARIF, GitHub Action y ataque a prompts.
+- v0.3.0: configuración de ejecución del servidor (`--run-config`), ataque a los parámetros de texto opcionales, inyección de argumentos que leen ficheros con señuelo contra los volcados, entradas `out_of_scope` y dos servidores reales nuevos (`mcp-server-git`, CVE-2025-68144, y `meta-ads-mcp`, CVE-2026-54549).
 
 Pendiente:
 
 - Atacar `resources` (hoy `--surfaces resources` se rechaza con un error).
+- Los oráculos que faltan para CVE-2026-27735 (path traversal en `git_add`, que solo mete ficheros en el índice) y CVE-2025-68145 (`repo_path` fuera de `--repository`, que necesita un repositorio git canario), y para los efectos de estado de `git_checkout` (`-f`, `-b`, `--orphan`).
 - Ampliar la suite real con más casos que tengan versión vulnerable y corregida.
 - Un lote de casos nuevo, no usado durante el desarrollo, para una medida independiente.
 - Distribución como skill para agentes de código, cuando haya una versión estable.
