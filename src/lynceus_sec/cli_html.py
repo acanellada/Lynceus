@@ -21,11 +21,13 @@ from lynceus_sec.report import (
     BYPASSABLE_FILTER_EXPLANATION,
     CAPABILITY_EXPLANATION,
     CLASS_LABELS,
+    COVERAGE_NOTE,
     SEVERITY_LABELS,
     SEVERITY_NOTE,
     SSRF_RECEIVER_NOTE,
     FindingGroup,
     count_phrase,
+    coverage_text,
     discovery_error_text,
     discovery_warning_text,
     format_reproduction,
@@ -281,6 +283,7 @@ def build_html_report(
     discovery_truncated: list[dict[str, str]] | None = None,
     discovery_errors: list[dict[str, str]] | None = None,
     run_config: dict | None = None,
+    not_exercised: list[dict] | None = None,
 ) -> str:
     vulnerabilities_confirmed = len(group_findings(findings))
     techniques_confirmed = len(findings)
@@ -312,6 +315,14 @@ def build_html_report(
             f'<section><h2>⚙️ Configuración de ejecución del servidor</h2><ul>{items}</ul></section>{warnings}'
         )
 
+    coverage_block = ""
+    if not_exercised:
+        items = "".join(f"<li>{html.escape(coverage_text(item))}</li>" for item in not_exercised)
+        coverage_block = (
+            '<section class="warning"><p>🔎 <strong>Cobertura: parámetros sin ejercitar.</strong> '
+            f"{html.escape(COVERAGE_NOTE)}</p><ul>{items}</ul></section>"
+        )
+
     return f"""<!doctype html>
 <html lang="es">
 <head>
@@ -339,6 +350,8 @@ def build_html_report(
   </section>
 
   {discovery_block}
+
+  {coverage_block}
 
   {run_block}
 

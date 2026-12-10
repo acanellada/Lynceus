@@ -30,6 +30,7 @@ from lynceus_sec.cli_render import (
     render_clean_images,
     render_clean_plan,
     render_clean_result,
+    render_coverage,
     render_discovery_truncated,
     render_errored_versions,
     render_findings_table,
@@ -391,6 +392,7 @@ def _build_json_payload(
     discovery_truncated: list[dict[str, str]] | None = None,
     discovery_errors: list[dict[str, str]] | None = None,
     run_config: dict | None = None,
+    not_exercised: list[dict] | None = None,
 ) -> dict:
     groups = group_findings(findings)
     return {
@@ -432,6 +434,9 @@ def _build_json_payload(
         "discovery_truncated": discovery_truncated or [],
         # Superficies pedidas cuyo listado falló (mensaje saneado): no se probaron.
         "discovery_errors": discovery_errors or [],
+        # Parámetros que no se ejercitaron (misma respuesta a todo, sin evidencia de que el valor se
+        # procesara): «sin hallazgos» no los cubre. No es un hallazgo ni cambia el resultado.
+        "coverage": {"not_exercised": not_exercised or []},
         # Solo con --run-config: qué se le pasó al servidor y qué parámetros se
         # fijaron (y por tanto no se atacaron).
         **({"run_config": run_config} if run_config else {}),
@@ -625,9 +630,11 @@ def scan(
 
     discovery_truncated = discovery_log.truncations()
     discovery_errors = discovery_log.errors()
+    not_exercised = discovery_log.not_exercised()
     render_findings_table(console, all_findings, plain=plain_mode)
     render_inconclusive(console, inconclusive_by_class, plain=plain_mode)
     render_discovery_truncated(console, discovery_truncated, plain=plain_mode, errors=discovery_errors)
+    render_coverage(console, not_exercised, plain=plain_mode)
     run_info = build_run_info(run_config, discovery_log.fixed())
     render_run_config(console, run_info, plain=plain_mode)
     render_capabilities(console, capabilities_by_class, plain=plain_mode)
@@ -652,6 +659,7 @@ def scan(
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
             discovery_truncated=discovery_truncated, discovery_errors=discovery_errors, run_config=run_info,
+            not_exercised=not_exercised,
         )
         json_path.write_text(jsonlib.dumps(payload, indent=2, ensure_ascii=False))
 
@@ -661,6 +669,7 @@ def scan(
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
             discovery_truncated=discovery_truncated, discovery_errors=discovery_errors, run_config=run_info,
+            not_exercised=not_exercised,
         )
         report_path.write_text(html_text)
 
@@ -671,6 +680,7 @@ def scan(
             inconclusive_by_class=inconclusive_by_class, positive_controls_by_class=positive_controls_by_class,
             capabilities_by_class=capabilities_by_class, elapsed_seconds=elapsed, environment=environment,
             discovery_truncated=discovery_truncated, discovery_errors=discovery_errors, run_config=run_info,
+            not_exercised=not_exercised,
         )
         sarif_path.write_text(jsonlib.dumps(sarif_payload, indent=2, ensure_ascii=False))
 

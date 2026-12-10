@@ -37,11 +37,13 @@ from lynceus_sec.report import (
     BYPASSABLE_FILTER_EXPLANATION,
     CAPABILITY_EXPLANATION,
     CLASS_LABELS,
+    COVERAGE_NOTE,
     SEVERITY_LABELS,
     SEVERITY_NOTE,
     SSRF_RECEIVER_NOTE,
     FindingGroup,
     count_phrase,
+    coverage_text,
     discovery_error_text,
     discovery_warning_text,
     format_calls,
@@ -948,6 +950,28 @@ def render_run_config(console: Console, info: dict | None, *, plain: bool) -> No
     console.print(Panel(Text("\n".join(lines)), title=Text("⚙️  Configuración de ejecución", style=f"bold {GOLD}"), border_style=GOLD))
     if warnings:
         console.print(Panel(Text("\n".join(warnings)), title=Text("⚠️  Parámetros sin probar", style=f"bold {YELLOW}"), border_style=YELLOW))
+
+
+_COVERAGE_LINES_SHOWN = 15
+
+
+def render_coverage(console: Console, items: list[dict] | None, *, plain: bool) -> None:
+    """Las tools y prompts con parámetros que no se ejercitaron: una línea por tool
+    (hasta `_COVERAGE_LINES_SHOWN`; el resto, resumido, y todo en el JSON). Es un
+    aviso de cobertura: ni un hallazgo ni un fallo del scan. Nada si no hay ninguno."""
+    if not items:
+        return
+    lines = [sanitize_untrusted(coverage_text(item)) for item in items[:_COVERAGE_LINES_SHOWN]]
+    if len(items) > _COVERAGE_LINES_SHOWN:
+        lines.append(f"... y {len(items) - _COVERAGE_LINES_SHOWN} avisos más (detalle completo en el informe JSON).")
+    if plain:
+        tools = len({(item.get("surface"), item["tool"]) for item in items})
+        console.print(f"AVISO: cobertura: {tools} tool(s) con parámetros sin ejercitar. {COVERAGE_NOTE}")
+        for line in lines:
+            console.print(f"  {line}")
+        return
+    body = Text(COVERAGE_NOTE + "\n" + "\n".join(lines))
+    console.print(Panel(body, title=Text("🔎 Cobertura: parámetros sin ejercitar", style=f"bold {YELLOW}"), border_style=YELLOW))
 
 
 def render_unexpected_real_findings(console: Console, results: list, *, plain: bool) -> None:

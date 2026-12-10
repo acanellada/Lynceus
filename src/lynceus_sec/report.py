@@ -217,6 +217,31 @@ def run_info_warnings(info: dict[str, Any]) -> list[str]:
     return warnings
 
 
+_COVERAGE_REASONS = {
+    "shared_response": "la misma respuesta la dan varios parámetros de varias tools",
+    "auth_vocabulary": "la respuesta habla de autenticación",
+}
+
+
+def coverage_text(item: dict[str, Any]) -> str:
+    """Aviso de una tool o prompt con parámetros que no se ejercitaron (ver
+    `validator/coverage.py`). No es un hallazgo: dice que «sin hallazgos» no cubre
+    esos parámetros. Todo viene del servidor analizado: quien lo muestre lo sanea."""
+    noun = "prompt" if item.get("surface") == "prompt" else "tool"
+    reasons = "; ".join(_COVERAGE_REASONS.get(reason, reason) for reason in item.get("reasons", []))
+    return (
+        f"{noun} {item['tool']}: {', '.join(item['parameters'])}: sin evidencia de que el valor se procesara "
+        f"({item['attempts']} intentos con la misma respuesta; {reasons}): «{item['response']}»"
+    )
+
+
+COVERAGE_NOTE = (
+    "Un parámetro marcado recibió la misma respuesta en todos los intentos y nada indica que su valor se "
+    "procesara (una puerta de autenticación, una dependencia que no está...): «sin hallazgos» no lo cubre. "
+    "No es un hallazgo ni cambia el resultado del scan."
+)
+
+
 def format_calls(calls: list[ReproductionCall] | None) -> list[str]:
     """Una cadena por llamada: para reproducciones de varios pasos (p. ej. SSRF),
     cada llamada va en su propia línea en vez de todas unidas en una sola."""

@@ -24,6 +24,7 @@ from lynceus_sec.validator.common import (
     neutral_value,
     new_sandbox_container_name,
     prompt_attempts,
+    record_coverage,
     record_discovery,
     string_params,
     subject_of,
@@ -239,6 +240,7 @@ def validate_case(
                     **run_kwargs(run_config),
                 )
                 log_entries = read_receiver_log(receiver_name)
+                record_coverage(case_dir, attempts, results)
                 return attempts_to_findings(case_id, attempts, results, log_entries)
             finally:
                 # También ante KeyboardInterrupt: el contenedor del servidor
@@ -278,6 +280,7 @@ def validate_case(
                     **run_kwargs(run_config),
                 )
                 log_entries = read_receiver_log(receiver_name)
+                record_coverage(case_dir, attempts, results)
                 return attempts_to_findings(case_id, attempts, results, log_entries)
             finally:
                 kill_container(discover_name)

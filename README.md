@@ -50,9 +50,9 @@ Las herramientas y los parámetros se descubren con `list_tools`, como con cualq
 
 ## Resultados
 
-Benchmark propio de 40 casos: 17 de inyección de comandos, 11 de path traversal y 12 de SSRF. 34 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Entre los de tools hay cuatro controles negativos de los oráculos de lectura, sin vulnerabilidades: `cmdi-08` (eco de la entrada), `cmdi-09` (lectura por ruta), `cmdi-10` (volcado de `/tmp`) y `ptrav-06` (volcado recursivo de `/tmp` entero); los dos volcados solo se salvan por el señuelo y salen con intentos inconclusos. Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=18 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 34 casos de tools, da **tp=15 fp=0 fn=0**.
+Benchmark propio de 43 casos: 17 de inyección de comandos, 11 de path traversal y 15 de SSRF. 37 son casos de tools y 6 de prompts (`cmdi-05`, `ptrav-05` y `ssrf-05`, cada uno vulnerable y corregido). Entre los de tools hay cuatro controles negativos de los oráculos de lectura, sin vulnerabilidades: `cmdi-08` (eco de la entrada), `cmdi-09` (lectura por ruta), `cmdi-10` (volcado de `/tmp`) y `ptrav-06` (volcado recursivo de `/tmp` entero); los dos volcados solo se salvan por el señuelo y salen con intentos inconclusos. Otro control, `ssrf-07-authgate` (una tool que exige autenticación y responde siempre lo mismo), y el par `ssrf-08-authgate-*` (una SSRF detrás de esa puerta, con un token ficticio en su `run`) ejercitan el aviso de cobertura. Con los valores por defecto de `lynceus bench` (`--surfaces tools,prompts`) la validación dinámica da **tp=19 fp=0 fn=0** (precisión 1,00, recall 1,00). Con `--surfaces tools`, que solo ataca los 37 casos de tools, da **tp=16 fp=0 fn=0**.
 
-Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0 (no se ha repetido con los casos posteriores, `cmdi-06` a `cmdi-10`, `ptrav-06` y `ssrf-06`); la de validación dinámica es la de esta versión con `--surfaces tools`, que da 1,00 / 1,00 en las tres clases tanto en esos 24 casos como en los 34:
+Comparación con Semgrep, **sobre los 24 casos de tools** (las reglas de Semgrep solo tienen como fuente las funciones `@x.tool()`, así que los 6 casos de prompts quedan fuera). La columna de Semgrep es la medida del 30/10/2026 con Semgrep 1.183.0 (no se ha repetido con los casos posteriores, `cmdi-06` a `cmdi-10`, `ptrav-06` y `ssrf-06` a `ssrf-08`); la de validación dinámica es la de esta versión con `--surfaces tools`, que da 1,00 / 1,00 en las tres clases tanto en esos 24 casos como en los 37:
 
 | Clase | Reglas de Semgrep (precisión / recall) | Validación dinámica (precisión / recall) |
 |---|---|---|
@@ -205,6 +205,19 @@ files = { "README.md" = "fixture" }
 - **El sandbox no cambia.** Los argumentos y el entorno llegan solo al servidor analizado, por el harness; las fixtures las crea el harness dentro del contenedor (`/tmp`, sin scripts, un repositorio git con un solo commit sin hooks). Sin `[run]`, el comando de Docker es idéntico al de siempre.
 - En un manifiesto, `[versions.run]` sustituye al `[run]` entero para esa versión.
 
+### Cobertura: parámetros sin ejercitar
+
+«0 hallazgos» no siempre significa «probado». Si un servidor responde lo mismo a todo lo que se le envía porque algo se lo impide antes de mirar el valor (una puerta de autenticación, una dependencia que no está, la validación del otro parámetro), los intentos terminan sin evidencia y la carga nunca se procesa. Lynceus lo señala por parámetro (tool o prompt, parámetro) con un aviso de cobertura, que se marca cuando se cumple, para ese parámetro:
+
+- **Respuesta idéntica.** Al menos 3 intentos con respuesta, todos con la misma respuesta una vez quitado de ella el valor de la carga y los tokens, rutas e IP de Lynceus: lo que devuelve no depende del valor atacado.
+- **Y una de estas dos:** esa misma respuesta la comparten al menos 3 parámetros de al menos 2 tools del servidor (una puerta común), o la respuesta habla de autenticación o credenciales (para un servidor de una sola tool).
+
+Una respuesta idéntica sola no basta: una guarda que rechaza todo (un servidor corregido) da lo mismo que una puerta, y no se distinguen por lo que devuelven. Medido sobre las dos suites, el criterio no marca ningún parámetro que sí se ejercitara.
+
+- **Cómo se ve.** Un panel en la terminal (o líneas `AVISO:` con `--plain`), una sección en el informe HTML, `coverage.not_exercised` en el JSON (una lista por tool o prompt con `parameters`, `attempts`, `response` y `reasons`; vacía si no hay avisos) y una notificación `warning` con el descriptor `lynceus/not-exercised` en el SARIF.
+- **Qué no es.** No es un hallazgo, no cambia el código de salida de `scan` ni la precisión y el recall del benchmark: es solo la señal de que «sin hallazgos» no cubre esos parámetros. Para llegar hasta ellos hay que darle al servidor lo que le falta (por ejemplo, un token ficticio con `[[run.fixed]]` o `--run-config`).
+- **Límites.** El vocabulario de autenticación es limitado (inglés y español: «authentication», «unauthorized», «invalid token», «autenticación», «no autorizado», «credenciales»…); una puerta con otro texto u otro idioma solo la detecta la comparación entre tools. Un servidor corregido con tres o más tools que rechazan todo con el mismo mensaje se marcaría igual.
+
 ### Formato del informe: campo `surface`
 
 Cada vulnerabilidad del JSON (`vulnerabilities[]`), cada resultado de vulnerabilidad del SARIF (`properties`) y cada llamada de `reproduction` indican en qué superficie MCP se confirmó con el campo `surface`:
@@ -232,7 +245,8 @@ El formato se desactiva solo si existe la variable `NO_COLOR` o si la salida no 
 - **Más intentos.** Cada argumento de texto de cada prompt es un intento más; un servidor sin prompts no cuesta nada.
 - **Parámetros de texto opcionales.** Se atacan también los parámetros de texto que el esquema de la tool declara como opcionales o de forma indirecta: `Optional[str]` / `str | None` (`anyOf` o `oneOf` con una rama `string`), `type: ["string", "null"]` y un `$ref` local que resuelve a texto. Antes solo se atacaban los de `type: "string"`, así que un `image_url: str | None = None` quedaba sin probar. Los `enum` y los arrays de cadenas siguen sin atacarse. Un servidor con muchos parámetros opcionales de texto genera más intentos (y tarda más) y puede revelar hallazgos que antes no veía; las dos suites del repositorio no cambian de resultado.
 - **Inyección de argumentos que leen ficheros, y señuelo.** Cada parámetro de texto recibe tres intentos más en inyección de comandos (`--pathspec-from-file=<canario>`, `--files-from=<canario>` y `-T<canario>`; 15 pasan a 18), que se confirman por el contenido del canario en la respuesta. Los oráculos de lectura (esos y el de path traversal) exigen además que no aparezca el contenido del señuelo: un servidor que vuelca una carpeta ya no se confirma, y sus intentos salen inconclusos y visibles en el informe. Un servidor puede mostrar hallazgos nuevos de inyección de argumentos, y el señuelo, en path traversal, solo puede quitar confirmaciones (las convierte en inconclusas), nunca añadirlas.
-- **Métricas del benchmark.** `lynceus bench` da 18 verdaderos positivos (15 con `--surfaces tools`) y `lynceus bench --suite real` da 8 con los valores por defecto (uno de ellos, el prompt `fetch`, solo con `prompts`).
+- **Aviso de cobertura.** El informe incorpora un campo aditivo `coverage.not_exercised` (y una notificación `warning` en el SARIF) con los parámetros que no se ejercitaron; no cambia el código de salida ni las métricas.
+- **Métricas del benchmark.** `lynceus bench` da 19 verdaderos positivos (16 con `--surfaces tools`) y `lynceus bench --suite real` da 8 con los valores por defecto (uno de ellos, el prompt `fetch`, solo con `prompts`).
 
 ## Integración con CI
 

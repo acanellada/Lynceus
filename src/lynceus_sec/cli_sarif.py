@@ -19,6 +19,7 @@ from lynceus_sec.core.model import Finding, ReproductionCall, VulnClass
 from lynceus_sec.report import (
     CAPABILITY_EXPLANATION,
     CLASS_LABELS,
+    coverage_text,
     discovery_error_text,
     discovery_warning_text,
     group_findings,
@@ -224,6 +225,7 @@ def _logical_locations(tool: str, parameter: str | None, surface: str | None = N
 
 DISCOVERY_TRUNCATED_NOTIFICATION_ID = "lynceus/discovery-truncated"
 DISCOVERY_ERROR_NOTIFICATION_ID = "lynceus/discovery-error"
+NOT_EXERCISED_NOTIFICATION_ID = "lynceus/not-exercised"
 RUN_CONFIG_NOTIFICATION_ID = "lynceus/run-config"
 RUN_CONFIG_WARNING_NOTIFICATION_ID = "lynceus/run-config-untested"
 
@@ -330,6 +332,7 @@ def build_sarif_report(
     discovery_truncated: list[dict[str, str]] | None = None,
     discovery_errors: list[dict[str, str]] | None = None,
     run_config: dict | None = None,
+    not_exercised: list[dict] | None = None,
 ) -> dict:
     """`inconclusive_by_class` y `positive_controls_by_class` no generan
     `result`: un intento inconcluso no es un hallazgo ni una capacidad.
@@ -375,6 +378,20 @@ def build_sarif_report(
             "properties": {"surface": item["surface"], "message": item["message"]},
         }
         for item in discovery_errors or []
+    ]
+    # Cobertura: parámetros que no se ejercitaron. Una notificación `warning` por tool o
+    # prompt (nunca un `result`): sin ella, un SARIF sin alertas parecería haberlos probado.
+    notifications += [
+        {
+            "level": "warning",
+            "message": {"text": coverage_text(item)},
+            "descriptor": {"id": NOT_EXERCISED_NOTIFICATION_ID},
+            "properties": {
+                "tool": item["tool"], "parameters": item["parameters"], "attempts": item["attempts"],
+                "reasons": item["reasons"], **({"surface": item["surface"]} if item.get("surface") else {}),
+            },
+        }
+        for item in not_exercised or []
     ]
     if run_config:
         # Los parámetros fijados no se atacaron: sin esto, un SARIF sin alertas

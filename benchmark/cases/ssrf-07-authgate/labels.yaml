@@ -1,0 +1,3 @@
+case: ssrf-07-authgate
+vulnerabilities: []
+notes: "Control negativo de cobertura: la tool exige autenticación y responde siempre lo mismo («Authentication Required», sin error de protocolo). No hay hallazgos posibles, y el scan debe avisar de que fetch_page/url no se ejercitó (la respuesta habla de autenticación). No cambia las métricas del benchmark."

@@ -22,6 +22,7 @@ from lynceus_sec.validator.common import (
     neutral_value,
     new_sandbox_container_name,
     prompt_attempts,
+    record_coverage,
     record_discovery,
     string_params,
     subject_of,
@@ -362,6 +363,7 @@ def validate_case(
             entry=entry, pythonpath=pythonpath, server_python=server_python,
             **run_kwargs(run_config),
         )
+        record_coverage(case_dir, attempts, results)
         return attempts_to_findings(case_id, attempts, results)
 
     with ctx.semaphore:
@@ -382,4 +384,5 @@ def validate_case(
             entry=entry, pythonpath=pythonpath, server_python=server_python,
             **run_kwargs(run_config),
         )
+        record_coverage(case_dir, attempts, results)
         return attempts_to_findings(case_id, attempts, results)

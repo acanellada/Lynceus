@@ -1,0 +1,8 @@
+case: ssrf-08-authgate-fixed
+vulnerabilities: []
+notes: "Mismo servidor que ssrf-08-authgate-vulnerable, pero solo acepta https hacia una lista cerrada de hosts. Misma configuración `run` (token ficticio fijado)."
+run:
+  fixed:
+    - tool: fetch_page
+      parameter: access_token
+      value: DUMMY-authgate-token

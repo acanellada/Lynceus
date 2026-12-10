@@ -218,6 +218,7 @@ class DiscoveryLog:
         self._items: dict[tuple[str, str], None] = {}
         self._errors: dict[tuple[str, str], None] = {}
         self._fixed: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+        self._coverage: dict[str, dict[Any, list[Any]]] = {}
 
     def record(self, tools: Any) -> None:
         truncated = getattr(tools, "truncated", None) or {}
@@ -238,6 +239,28 @@ class DiscoveryLog:
                 for name in match["matched"]:
                     if name not in entry["matched"]:
                         entry["matched"].append(name)
+
+    def record_coverage(self, server: str, attempts: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+        """Las respuestas de los intentos de un servidor (ver `validator/coverage.py`)."""
+        from lynceus_sec.validator import coverage
+
+        seen = coverage.observations(attempts, results)
+        with self._lock:
+            units = self._coverage.setdefault(server, {})
+            for unit, items in seen.items():
+                units.setdefault(unit, []).extend(items)
+
+    def not_exercised_by_server(self) -> dict[str, list[dict[str, Any]]]:
+        """Por servidor, los parámetros que no se ejercitaron (P2 o P3)."""
+        from lynceus_sec.validator import coverage
+
+        with self._lock:
+            snapshot = {server: dict(units) for server, units in self._coverage.items()}
+        return {server: coverage.not_exercised(units) for server, units in snapshot.items()}
+
+    def not_exercised(self) -> list[dict[str, Any]]:
+        """Lo anterior para un `scan` (un solo servidor); con varios, todos seguidos."""
+        return [item for items in self.not_exercised_by_server().values() for item in items]
 
     def fixed(self) -> list[dict[str, Any]]:
         """Parámetros fijados (no se atacan) y las tools/prompts donde se aplicaron."""
@@ -325,6 +348,14 @@ def apply_run_config(tools: Any, run_config: Any) -> list[dict[str, Any]]:
             }
         )
     return matches
+
+
+def record_coverage(case_dir: Any, attempts: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """Anota en el `DiscoveryLog` activo (si lo hay) las respuestas de los intentos
+    de `case_dir`, para detectar parámetros que no se ejercitaron."""
+    log = _ACTIVE_LOG
+    if log is not None:
+        log.record_coverage(str(case_dir), attempts, results)
 
 
 def record_discovery(tools: Any, run_config: Any = None) -> None:

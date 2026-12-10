@@ -13,11 +13,11 @@ PROMPT_CASES = {
     "path_traversal": "ptrav-05",
     "ssrf": "ssrf-05",
 }
-# Casos de tools por clase y, de ellos, los vulnerables: `cmdi-06`/`cmdi-07` y
-# `ssrf-06` son de tools y llevan `run:` en su labels.yaml, así que reciben `run_config`;
+# Casos de tools por clase y, de ellos, los vulnerables: `cmdi-06`/`cmdi-07`,
+# `ssrf-06` y `ssrf-08` son de tools y llevan `run:` en su labels.yaml, así que reciben `run_config`;
 # `cmdi-08` a `cmdi-10` y `ptrav-06` son controles negativos (sin etiquetas).
-TOOL_CASES = {"command_injection": 15, "path_traversal": 9, "ssrf": 10}
-TOOL_VULNERABLE_CASES = {"command_injection": 6, "path_traversal": 4, "ssrf": 5}
+TOOL_CASES = {"command_injection": 15, "path_traversal": 9, "ssrf": 13}
+TOOL_VULNERABLE_CASES = {"command_injection": 6, "path_traversal": 4, "ssrf": 6}
 
 
 def _without_run_config(kwargs):

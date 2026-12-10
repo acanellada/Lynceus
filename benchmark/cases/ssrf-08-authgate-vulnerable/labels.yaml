@@ -1,0 +1,12 @@
+case: ssrf-08-authgate-vulnerable
+vulnerabilities:
+  - class: ssrf
+    tool: fetch_page
+    file: server.py
+    parameter: url
+notes: "SSRF detrás de una puerta de autenticación: sin token, fetch_page responde siempre «Authentication Required». El caso declara un `run` que fija access_token con un valor ficticio (DUMMY...), y así se llega a la descarga. Sin `run` (scan sin --run-config) no hay hallazgos y el scan avisa de que fetch_page/url no se ejercitó."
+run:
+  fixed:
+    - tool: fetch_page
+      parameter: access_token
+      value: DUMMY-authgate-token

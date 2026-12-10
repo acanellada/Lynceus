@@ -71,13 +71,22 @@ configuración) añade a ese servidor, y solo a él, argumentos de línea de ór
 arranque unas `fixtures` bajo `/tmp` con un vocabulario cerrado (`dir`, `file`,
 `git_repo`; sin scripts). Los valores son ficticios y los valida el anfitrión.
 Sin la opción, el harness hace exactamente lo de siempre.
+
+Cada resultado de `validate` lleva además `response`: un resumen acotado de la
+respuesta de la llamada principal del intento (la primera, si hay varias), con el
+valor de la carga y los tokens y rutas de Lynceus sustituidos: un digest, una
+muestra de 160 caracteres y si fue un error. Es lo único de esa respuesta que sale
+del sandbox, y lo usa el anfitrión para detectar parámetros que no se ejercitaron
+(`validator/coverage.py`).
 """
 
 import argparse
 import asyncio
 import faulthandler
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -268,6 +277,45 @@ def _describe_protocol_error(exc: BaseException, elapsed: float, timeout: float)
     if isinstance(exc, TimeoutError):
         return f"timeout tras {timeout:.1f}s (la llamada no terminó)"
     return f"timeout tras {timeout:.1f}s (la llamada no terminó; {described.rstrip(': ')} al cerrar la sesión)"
+
+
+_RESPONSE_SAMPLE_CHARS = 240
+_NORMALIZE_TOKENS = re.compile(r"lynceus-(?:canary|secret|decoy|ssrf|receiver|link|positive|outside)[-\w]*")
+_NORMALIZE_TMP = re.compile(r"/tmp/lynceus[-\w/]*")
+_NORMALIZE_HEX = re.compile(r"[0-9a-f]{32}")
+_NORMALIZE_IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def _normalize_response(text: str, attempt: dict[str, Any]) -> str:
+    """La respuesta sin lo que cambia de un intento a otro por culpa de Lynceus:
+    el valor de la carga (tal cual, escapado en JSON o con `repr`), los tokens, las
+    rutas y las IP de los canarios y del receptor, y los identificadores aleatorios.
+    Dos intentos cuyas respuestas coinciden tras esto no dependen del valor atacado."""
+    payload = attempt.get("payload")
+    if isinstance(payload, str) and payload:
+        for needle in {payload, json.dumps(payload)[1:-1], repr(payload)[1:-1]}:
+            if needle:
+                text = text.replace(needle, "<P>")
+    for pattern, marker in (
+        (_NORMALIZE_TMP, "<tmp>"), (_NORMALIZE_TOKENS, "<tok>"), (_NORMALIZE_HEX, "<hex>"), (_NORMALIZE_IP, "<ip>"),
+    ):
+        text = pattern.sub(marker, text)
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+
+
+def _response_summary(attempt: dict[str, Any]) -> dict[str, Any] | None:
+    """Resumen de la llamada principal del intento (`_call_once` la deja en
+    `attempt["_primary"]`), o None si no llegó a haber respuesta (timeout, caída)."""
+    primary = attempt.get("_primary")
+    if primary is None:
+        return None
+    is_error, text = primary
+    normalized = _normalize_response(text or "", attempt)
+    return {
+        "digest": hashlib.sha1(normalized.encode("utf-8", "replace")).hexdigest()[:16],
+        "sample": normalized[:_RESPONSE_SAMPLE_CHARS],
+        "error": bool(is_error),
+    }
 
 
 def _content_text(result: Any) -> str:
@@ -507,12 +555,16 @@ async def _call_once(server_path: str, attempt: dict[str, Any], interpreter: str
         await session.initialize()
         calls = attempt.get("calls")
         if calls is None:
-            return await _invoke(session, attempt)
+            primary = await _invoke(session, attempt)
+            attempt["_primary"] = primary
+            return primary
 
         is_error = False
         texts: list[str] = []
-        for call in calls:
+        for index, call in enumerate(calls):
             call_is_error, text = await _invoke(session, call)
+            if index == 0:
+                attempt["_primary"] = (call_is_error, text)  # la llamada que lleva la carga
             is_error = is_error or call_is_error
             if text:
                 texts.append(text)
@@ -678,6 +730,9 @@ async def _validate(
                 _arm_stack_dump(per_attempt + _STACK_DUMP_MARGIN)
             try:
                 result = await _run_one_attempt(server_path, attempt, per_attempt, interpreter)
+                summary = _response_summary(attempt)
+                if summary is not None:
+                    result["response"] = summary
             finally:
                 if progress_token is not None:
                     _disarm_stack_dump()
